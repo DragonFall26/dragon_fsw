@@ -22,7 +22,9 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 **Gains:** `python3 calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `control.cpp`.
 
-**Flight code:** Arduino IDE, board **ESP32 Dev Module**. Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, TinyGPSPlus, ESP32Servo. The sketch folder must be named `dragon_flight/`. Close the serial monitor before flashing.
+**Flight code:** Arduino IDE, board **ESP32 Dev Module**. Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo. The sketch folder must be named `dragon_flight/`. Close the serial monitor before flashing.
+
+**GPS:** must be a u-blox M8 at 38400 baud. At boot the sketch sets it to GPS + Galileo + GLONASS + SBAS, UBX NAV-PVT only at 5 Hz, and saves that to the module. This restarts the satellite search, so expect a fresh fix to take a minute or more. The ground reference needs 2 minutes of unbroken good fix, then a 60 s average while sitting still in standby. Check progress with `g`.
 
 ## Control layer rules
 
@@ -31,7 +33,9 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 ## Log
 
 The serial log is CSV at 115200 baud, 5 Hz:
-`millis, mode, roll, pitch, yaw, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt`
+`millis, mode, roll, pitch, yaw, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt, vz, vacc, sats, agl, drop`
+
+`vz` is GPS doppler vertical speed (m/s, up positive), `vacc` the receiver's vertical accuracy estimate (m), `agl` height above the ground reference, `drop` metres fallen since GUIDED from integrated `vz`.
 
 ## Open issues
 
