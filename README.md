@@ -33,9 +33,11 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 ## Log
 
 The serial log is CSV at 115200 baud, 5 Hz:
-`millis, mode, roll, pitch, yaw, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt, vz, vacc, sats, agl, drop`
+`millis, mode, roll, pitch, yaw, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt, vz, vacc, sats, agl, drop, h_est, acc`
 
-`vz` is GPS doppler vertical speed (m/s, up positive), `vacc` the receiver's vertical accuracy estimate (m), `agl` height above the ground reference, `drop` metres fallen since GUIDED from integrated `vz`.
+`vz` is GPS doppler vertical speed (m/s, up positive), `vacc` the receiver's vertical accuracy estimate (m), `agl` height above the ground reference, `drop` metres fallen since release from integrated `vz`, `h_est` release height minus `drop`, `acc` raw accelerometer magnitude (m/s², ~0 in freefall).
+
+The flash log (`/logNNN.csv`, columns listed in `logOpen()`) is 1 Hz before release and 50 Hz from 5 s before release to 30 s after the chute. See the comment at the top of `dragon_flight.ino` for the flight sequence.
 
 ## Open issues
 
