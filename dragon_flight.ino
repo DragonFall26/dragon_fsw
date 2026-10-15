@@ -1,43 +1,12 @@
 // ============================================================================
-//  dragon_flight.ino - flight sequence, sensors, fins, chute, logging
+//  dragon_flight.ino  -  hardware layer (Josh)
 //
-//  NOT BENCH-TESTED YET (freefall-triggered sequence). Compiles only.
+//  NOT FLIGHT-TESTED. Bench smoke test only: boots, configures gps, sits in standby.
 //
-//  Modes (logged as numbers: 0 boot, 1 standby, 2 guided, 3 chute, 4 landed, 5 armed)
+//  STANDBY -> ARMED -> GUIDED -> CHUTE -> LANDED
+//  logged as numbers: 0 boot, 1 standby, 2 guided, 3 chute, 4 landed, 5 armed
 //
-//    STANDBY  fins centered, pyros off. gps builds the ground reference
-//             (2 min settled fix, then 60 s average). 1 Hz log to flash plus
-//             a 50 Hz ram buffer.
-//             -> ARMED when >= ARM_AGL (20 m) above the ground reference for
-//                3 gps fixes in a row
-//    ARMED    nothing moves or fires yet. watching for release. drops back to
-//             STANDBY if brought back below ARM_AGL / 2.
-//             -> GUIDED on freefall (raw accel < 3 m/s^2 for 300 ms), or gps
-//                doppler vz < -8 m/s as a backup if the imu fails
-//    GUIDED   fins active, drop count running (integrated gps velD), flight
-//             data kept in ram at 50 Hz.
-//             -> CHUTE on whichever comes first:
-//                1. drop estimate: release height - drop, led by gps lag, <= 40 m
-//                2. gps altitude <= 40 m
-//                3. backup timer: vacuum fall time from the release height to
-//                   25 m. own esp_timer, fires even if loop() hangs, and can
-//                   never fire below 25 m (nothing falls faster than vacuum)
-//    CHUTE    fins centered, chute output HIGH for 0.8 s
-//             -> LANDED after the pulse
-//    LANDED   flight log written to flash straight away (before touchdown, in
-//             case landing cuts power), then again 30 s later
-//
-//  Flight log: from 5 s before release to 30 s after the chute at 50 Hz. The
-//  512 KB cap only limits the 1 Hz lines, so pad time can't crowd out the flight.
-//
-//  Can't arm below 20 m, so knocking it off a bench doesn't count as a release.
-//
-//  Not done yet:
-//    - tether release is only detected, PIN_TETHER is never driven
-//    - controller is still the placeholder gains in control.cpp
-//    - flight data lives in ram until the chute, power loss mid-fall loses it
-//
-//  Ground commands over USB (standby / landed): see help(), g = gps + arm status
+//  What each mode does, the chute safety layers, log columns, commands: README.md
 // ============================================================================
 
 #include <Wire.h>
@@ -49,6 +18,8 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <esp_heap_caps.h>
+#include <esp_task_wdt.h>
+#include <esp_arduino_version.h>
 #include <atomic>
 #include "control.h"
 
@@ -88,11 +59,26 @@ const int      ARM_CONFIRM_N  = 3;       // gps fixes in a row, to arm or disarm
 const float    FREEFALL_ACC   = 3.0f;    // m/s^2, raw accel magnitude below this = falling
 const uint32_t FREEFALL_MS    = 300;     // must last this long. real freefall reads low for ~2 s
 const float    GPS_DESCENT_VZ = -8.0f;   // m/s doppler, backup release trigger if the imu fails
-const float    CHUTE_AGL      = 40.0f;   // m, deploy at or below this
-const float    CHUTE_MIN_AGL  = 25.0f;   // m, lowest safe deploy. backup timer aims here
+const float    CHUTE_AGL      = 100.0f;  // m, deploy at or below this (paper 100 +- 10)
+const float    CHUTE_MIN_AGL  = 30.0f;   // m, lowest safe deploy. backup timer aims here
 const float    GPS_LAG_S      = 0.3f;    // s, NAV-PVT latency to lead by. verify in flight
 const uint32_t T_GUIDE_MS     = 20000;   // hard cap on GUIDED
 const uint32_t T_CHUTE_MS     = 800;     // chute output HIGH time
+
+// tether cut. measure the nichrome burn time on the bench and set the pulse from it
+const float    RELEASE_AGL       = 500.0f;  // m, cut the tether at or above this (paper 500 +- 100)
+const int      RELEASE_CONFIRM_N = 3;       // gps fixes in a row above RELEASE_AGL
+const uint32_t T_REL_PULSE_MS    = 500;     // tether nichrome on time
+const uint32_t T_REL_RETRY_MS    = 1500;    // no fall this long after a cut = cut again
+const int      REL_ATTEMPTS      = 2;       // then stay ARMED, still watching for a fall
+
+// launch site elevation from a map. a pad average further off than SITE_TOL means
+// a power-on reset in the air, so use the site instead. NAN = no check
+const float    SITE_ALT_MSL   = NAN;     // m MSL. SET BEFORE FLYING
+const float    SITE_TOL       = 50.0f;   // m
+
+const int      FROZEN_N       = 4;       // identical imu reads in a row = dead sensor
+const uint32_t WDT_MS         = 1000;    // loop() must check in this often or the chip resets
 
 // landing target. hardcoded default, "t here" on the ground overrides it
 // and the override survives reboots. "t clear" goes back to these.
@@ -124,7 +110,7 @@ const float    G0             = 9.80665f;
 // ground reference
 const uint32_t GROUND_SETTLE_MS = 120000;   // unbroken good fix before averaging starts
 const uint32_t GROUND_AVG_MS    = 60000;    // first average window
-const int      GROUND_MIN_N     = 100;      // good fixes needed in that window (5 Hz -> 300 max)
+const int      GROUND_MIN_N     = 100;      // good fixes needed in that window (10 Hz -> 600 max)
 const float    GROUND_MAX_VACC  = 3.0f;     // m, only average fixes at least this good
 const float    GROUND_STILL_VZ  = 0.5f;     // m/s doppler, faster = not sitting still
 const float    GROUND_BAND      = 4.0f;     // m, only follow drift this close to the reference
@@ -144,10 +130,12 @@ Mode mode = BOOT;
 // flash log record (ram ring), up here so arduino's generated prototypes see it
 struct __attribute__((packed)) LogRec {
   uint32_t ms;
-  uint8_t  mode, flags;          // flags: 1 imu valid, 2 gps 3d fix
+  uint8_t  mode, flags;          // flags: 1 imu valid, 2 gps 3d fix, 4 fin clamped, 8 chute out, 16 freefall, 32 tether on
   int16_t  roll, pitch, yaw;     // 1e-4 rad
   int16_t  p, q, r;              // 1e-3 rad/s
   int16_t  cmd[3];               // 0.01 deg
+  int16_t  fin[4];               // 0.01 deg, after mixer and clamp
+  uint8_t  cause;                // chute cause, 0 = not fired
   int32_t  lat, lon;             // 1e-7 deg
   int32_t  hmsl;                 // mm
   int16_t  vz;                   // cm/s
@@ -165,17 +153,34 @@ uint32_t t_mode = 0, t_ctrl = 0, t_log = 0, t_flog = 0;
 bool imu_ok = false;
 float accMag = 9.80665f;   // raw accel magnitude, includes gravity
 bool  accOk = false;
+bool  finSat = false;      // mixer or limits clamped a fin this tick
+volatile bool tetherOn = false;   // tether nichrome output is HIGH
+float lastRaw[9] = {};
+int   frozenN = 0;
 
 // release / chute
-int      armN = 0;
+int      armN = 0, relN = 0, relAttempt = 0;
+uint32_t t_cut = 0;
+bool     cutInhibitMsg = false;
 bool     inFF = false;
 uint32_t t_ffStart = 0, t_rel = 0, t_backup_ms = 0;
 float    h_rel = NAN, h_est = NAN;   // gps height at release, release height minus drop
-enum ChuteCause : uint8_t { CC_NONE, CC_DROP, CC_GPS, CC_TIMER };
-const char *CAUSE_NAME[] = {"none", "drop estimate", "gps altitude", "backup timer"};
+enum ChuteCause : uint8_t { CC_NONE, CC_DROP, CC_GPS, CC_TIMER, CC_REBOOT, CC_BOOT_FALL };
+const char *CAUSE_NAME[] = {"none", "drop estimate", "gps altitude", "backup timer", "reboot", "boot fall"};
 std::atomic<bool> chuteFired{false};
 volatile uint8_t  chuteCause = CC_NONE;
-esp_timer_handle_t tmrBackup = nullptr, tmrChuteOff = nullptr;
+esp_timer_handle_t tmrBackup = nullptr, tmrChuteOff = nullptr, tmrTetherOff = nullptr;
+
+// survives watchdog / brownout / panic resets, not power-off
+struct Persist {
+  uint32_t magic;
+  uint8_t  mode, groundValid, relAttempt;
+  float    groundAlt, h_rel;
+  uint32_t check;
+};
+RTC_NOINIT_ATTR Persist persist;
+const uint32_t PERSIST_MAGIC = 0x464C5433;
+bool recovered = false;
 
 double tgt_lat = TARGET_LAT, tgt_lon = TARGET_LON;
 bool   tgt_marked = false;
@@ -198,6 +203,7 @@ float wrapPi(float a) {
 void centerFins() {
   for (int i = 0; i < 4; i++) { fin[i] = 0; sv[i].writeMicroseconds(TRIM_US[i]); }
   cmd.d_roll = cmd.d_pitch = cmd.d_yaw = 0;
+  finSat = false;
 }
 
 void readState() {
@@ -224,22 +230,30 @@ void readState() {
   st.qbar = 0;      // fill in once gps velocity works
   st.dt = DT;
   if (isnan(st.roll) || isnan(st.pitch) || isnan(st.yaw)) return;
+  // an idle or unplugged bno can answer with zeros or repeat the same numbers
+  float raw[9] = {ori.orientation.x, ori.orientation.y, ori.orientation.z,
+                  gyr.gyro.x, gyr.gyro.y, gyr.gyro.z, ax, ay, az};
+  bool same = true;
+  for (int i = 0; i < 9; i++) { if (raw[i] != lastRaw[i]) same = false; lastRaw[i] = raw[i]; }
+  frozenN = same ? frozenN + 1 : 0;
+  if (!accOk || frozenN >= FROZEN_N) return;
   st.valid = true;
 }
 
 // takes body axis commands, applies mixer + limits + servo direction
 void applyCmd(const ControlCmd &c) {
   float u[3] = {c.d_roll, c.d_pitch, c.d_yaw};
+  finSat = false;
   for (int i = 0; i < 3; i++) {
     if (isnan(u[i])) u[i] = 0;
-    if (u[i] >  FIN_LIM) u[i] =  FIN_LIM;
-    if (u[i] < -FIN_LIM) u[i] = -FIN_LIM;
+    if (u[i] >  FIN_LIM) { u[i] =  FIN_LIM; finSat = true; }
+    if (u[i] < -FIN_LIM) { u[i] = -FIN_LIM; finSat = true; }
   }
   for (int i = 0; i < 4; i++) {
     float d = 0;
     for (int j = 0; j < 3; j++) d += M_MIX[i][j] * u[j];
-    if (d >  FIN_LIM) d =  FIN_LIM;
-    if (d < -FIN_LIM) d = -FIN_LIM;
+    if (d >  FIN_LIM) { d =  FIN_LIM; finSat = true; }
+    if (d < -FIN_LIM) { d = -FIN_LIM; finSat = true; }
     fin[i] = d;
     sv[i].writeMicroseconds(TRIM_US[i] + (int)(SV_DIR[i] * d * US_PER_DEG));
   }
@@ -407,7 +421,7 @@ void configureUblox() {
   for (uint8_t id : nmea) { uint8_t m[3] = {0xF0, id, 0}; cfg("nmea off", ubxCmd(0x06, 0x01, m, 3, 300)); }
   const uint8_t pvtOn[3] = {0x01, 0x07, 1};
   cfg("nav-pvt", ubxCmd(0x06, 0x01, pvtOn, 3, 300));
-  const uint8_t rate[6] = {200, 0, 1, 0, 1, 0};   // 5 Hz, gps time
+  const uint8_t rate[6] = {100, 0, 1, 0, 1, 0};   // 10 Hz, gps time. 4.9 m of fall per fix at 49 m/s
   cfg("rate", ubxCmd(0x06, 0x08, rate, sizeof rate, 300));
   uint8_t nav5[36];
   nav5Payload(nav5, DYN_FLIGHT);
@@ -452,6 +466,12 @@ void updateGround(float alt, uint32_t now) {
       groundAlt = groundSum / groundN;
       groundValid = true;
       t_groundUpd = now;
+      if (!isnan(SITE_ALT_MSL) && fabsf(groundAlt - SITE_ALT_MSL) > SITE_TOL) {
+        Serial.printf("ground avg %.1f m is %.0f m off the site, rebooted in the air? using site\n",
+          groundAlt, groundAlt - SITE_ALT_MSL);
+        groundAlt = SITE_ALT_MSL;
+      }
+      savePersist();
       Serial.printf("ground ref %.2f m MSL (%d fixes)\n", groundAlt, groundN);
     } else {
       Serial.printf("ground only %d good fixes, averaging again\n", groundN);
@@ -463,6 +483,7 @@ void updateGround(float alt, uint32_t now) {
   if (still && fabsf(alt - groundAlt) < GROUND_BAND) {
     float k = (now - t_groundUpd) * 1e-3f / GROUND_TAU_S;
     groundAlt += (alt - groundAlt) * (k > 1 ? 1 : k);
+    savePersist();
   }
   t_groundUpd = now;
 }
@@ -595,10 +616,13 @@ void record(uint32_t now) {
   LogRec &r = ring[ringHead];
   r.ms = now;
   r.mode = mode;
-  r.flags = (st.valid ? 1 : 0) | (gpsFix ? 2 : 0);
+  r.flags = (st.valid ? 1 : 0) | (gpsFix ? 2 : 0) | (finSat ? 4 : 0) | (chuteFired ? 8 : 0) |
+            (inFF ? 16 : 0) | (tetherOn ? 32 : 0);
   r.roll = sat16(st.roll * 1e4f); r.pitch = sat16(st.pitch * 1e4f); r.yaw = sat16(st.yaw * 1e4f);
   r.p = sat16(st.p * 1e3f); r.q = sat16(st.q * 1e3f); r.r = sat16(st.r * 1e3f);
   r.cmd[0] = sat16(cmd.d_roll * 100); r.cmd[1] = sat16(cmd.d_pitch * 100); r.cmd[2] = sat16(cmd.d_yaw * 100);
+  for (int i = 0; i < 4; i++) r.fin[i] = sat16(fin[i] * 100);
+  r.cause = chuteCause;
   r.lat = pvt.lat; r.lon = pvt.lon; r.hmsl = pvt.hMSL;
   r.vz = sat16(vz * 100);
   r.vacc = pvt.vAcc / 10 > 65535 ? 65535 : pvt.vAcc / 10;
@@ -616,6 +640,8 @@ int formatRec(const LogRec &r, char *buf, size_t sz) {
     (unsigned long)r.ms, r.mode, r.roll * 1e-4f, r.pitch * 1e-4f, r.yaw * 1e-4f,
     r.p * 1e-3f, r.q * 1e-3f, r.r * 1e-3f, r.qbar, DT, (r.flags & 1) ? 1 : 0,
     r.cmd[0] * 0.01f, r.cmd[1] * 0.01f, r.cmd[2] * 0.01f);
+  n += snprintf(buf + n, sz - n, ",%.2f,%.2f,%.2f,%.2f,%u,%u",
+    r.fin[0] * 0.01f, r.fin[1] * 0.01f, r.fin[2] * 0.01f, r.fin[3] * 0.01f, r.flags, r.cause);
   if (r.flags & 2)
     n += snprintf(buf + n, sz - n, ",%.7f,%.7f,%.2f", r.lat * 1e-7, r.lon * 1e-7, r.hmsl * 1e-3);
   else
@@ -638,7 +664,7 @@ void logOpen() {
   if (!logFile) { Serial.println("log FAIL: open"); return; }
   logBytes  = logFile.printf("# target,%.7f,%.7f,%s\n", tgt_lat, tgt_lon, tgt_marked ? "marked" : "hardcoded");
   logBytes += logFile.print("ms,mode,roll,pitch,yaw,p,q,r,qbar,dt,valid,"
-                            "d_roll,d_pitch,d_yaw,lat,lon,alt,vz,vacc,sats,agl,drop,h_est,acc\n");
+                            "d_roll,d_pitch,d_yaw,f1,f2,f3,f4,flags,cause,lat,lon,alt,vz,vacc,sats,agl,drop,h_est,acc\n");
   logFile.flush();
   log_ok = true;
   slowFull = false;
@@ -674,6 +700,7 @@ void flushFlight() {
     for (uint32_t i = 0; i < pendN; i++) {
       int n = formatRec(ring[(pendStart + i) % ringCap], buf, sizeof buf);
       logBytes += logFile.write((const uint8_t *)buf, n);
+      if ((i & 63) == 0) esp_task_wdt_reset();   // takes ~1 s, longer than the watchdog
     }
     logFile.flush();
   }
@@ -705,7 +732,10 @@ void dumpLog(const char *arg) {
   }
   File f = name[0] ? LittleFS.open(name, "r") : File();
   if (!f) { Serial.println("ERR no such log"); return; }
-  while (f.available()) Serial.write(f.read());
+  for (uint32_t i = 0; f.available(); i++) {
+    Serial.write(f.read());
+    if ((i & 1023) == 0) esp_task_wdt_reset();
+  }
   f.close();
   Serial.println("# end");
 }
@@ -716,15 +746,37 @@ void eraseLogs() {
     char n[16];
     snprintf(n, sizeof n, "/log%03d.csv", i);
     if (LittleFS.exists(n)) LittleFS.remove(n);
+    esp_task_wdt_reset();
   }
   Serial.println("logs erased");
   logOpen();
 }
 
 // ---------------- flight sequence ----------------
+uint32_t persistCheck(const Persist &p) {
+  uint32_t g, h; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4);
+  return p.magic ^ ((uint32_t)p.mode << 8) ^ ((uint32_t)p.groundValid << 16) ^
+         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ 0xA5A5A5A5u;
+}
+
+void savePersist() {
+  persist.magic = PERSIST_MAGIC;
+  persist.mode = mode;
+  persist.groundValid = groundValid;
+  persist.relAttempt = relAttempt;
+  persist.groundAlt = groundAlt;
+  persist.h_rel = h_rel;
+  persist.check = persistCheck(persist);
+}
+
+bool persistOk() {
+  return persist.magic == PERSIST_MAGIC && persist.mode <= ARMED && persist.check == persistCheck(persist);
+}
+
 void setMode(Mode m, uint32_t now) {
   mode = m;
   t_mode = now;
+  savePersist();
   Serial.println(MODE_NAME[m]);
 }
 
@@ -737,6 +789,19 @@ void fireChute(ChuteCause cause) {
   chuteCause = cause;
   digitalWrite(PIN_PARA, HIGH);
   esp_timer_start_once(tmrChuteOff, (uint64_t)T_CHUTE_MS * 1000ULL);
+}
+
+static void tetherOffCb(void *) { digitalWrite(PIN_TETHER, LOW); tetherOn = false; }
+
+void cutTether(uint32_t now) {
+  relAttempt++;
+  t_cut = now;
+  savePersist();
+  esp_timer_stop(tmrTetherOff);   // ok if not running
+  digitalWrite(PIN_TETHER, HIGH);
+  tetherOn = true;
+  esp_timer_start_once(tmrTetherOff, (uint64_t)T_REL_PULSE_MS * 1000ULL);
+  Serial.printf("tether cut %d at %.1f m agl\n", relAttempt, agl);
 }
 
 // backup: runs on its own timer, so it fires even if loop() is stuck
@@ -774,7 +839,7 @@ void release(uint32_t tRel, const char *why, uint32_t now) {
   t_backup_ms = total;
   esp_timer_start_once(tmrBackup, (uint64_t)(left ? left : 1) * 1000ULL);
   startFlightLog();
-  setMode(GUIDED, now);
+  setMode(GUIDED, now);   // also saves h_rel for a reboot
   Serial.printf("release (%s) at %.1f m agl, backup chute %lu ms after release\n",
     why, h_rel, (unsigned long)total);
 }
@@ -805,10 +870,14 @@ void tick(uint32_t now) {
 
   switch (mode) {
     case STANDBY:
+      // free fall before we have a ground reference = power blip right after release
+      if (!groundValid && inFF && now - t_ffStart >= FREEFALL_MS) {
+        fireChute(CC_BOOT_FALL); enterChute(now); break;
+      }
       // arm once high enough on the tether. needs the ground reference, so check g first
       if (fix) {
         armN = (imu_ok && agl >= ARM_AGL) ? armN + 1 : 0;
-        if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(ARMED, now); }
+        if (armN >= ARM_CONFIRM_N) { armN = relN = relAttempt = 0; cutInhibitMsg = false; setMode(ARMED, now); }
       }
       break;
 
@@ -817,7 +886,14 @@ void tick(uint32_t now) {
       if (velGood && now - t_vdHold < VEL_MAX_AGE_MS && vz < GPS_DESCENT_VZ) { release(now, "gps descent", now); break; }
       if (fix) {   // brought back down without a release
         armN = (agl < 0.5f * ARM_AGL) ? armN + 1 : 0;
-        if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); }
+        if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); break; }
+        relN = (agl >= RELEASE_AGL) ? relN + 1 : 0;
+      }
+      // cut the tether at release height. no fall after a cut = cut again
+      if (relAttempt == 0 ? relN >= RELEASE_CONFIRM_N
+                          : relAttempt < REL_ATTEMPTS && now - t_cut >= T_REL_RETRY_MS) {
+        if (st.valid) cutTether(now);
+        else if (!cutInhibitMsg) { cutInhibitMsg = true; Serial.println("tether cut held: imu not valid"); }
       }
       break;
 
@@ -897,14 +973,52 @@ void readSerial() {
 }
 
 // ---------------- setup ----------------
-void setup() {
-  Serial.begin(115200);
-  delay(500);
+// a reset mid-flight comes back here with the mode it was in
+void recoverFromReset(uint32_t now) {
+  recovered = true;
+  groundValid = persist.groundValid;
+  groundAlt = persist.groundAlt;
+  h_rel = persist.h_rel;
+  relAttempt = persist.relAttempt;
+  Mode m = (Mode)persist.mode;
+  Serial.printf("RECOVERY from %s\n", MODE_NAME[m]);
+  switch (m) {
+    case GUIDED:
+    case CHUTE:  fireChute(CC_REBOOT); setMode(CHUTE, now); break;   // falling: chute now
+    case ARMED:  setMode(ARMED, now); break;                         // keep watching, keep cutting
+    case LANDED: setMode(LANDED, now); break;
+    default:     setMode(STANDBY, now); break;
+  }
+}
 
+void setupWatchdog() {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = WDT_MS;
+  cfg.idle_core_mask = 0;
+  cfg.trigger_panic = true;
+  if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
+#else
+  esp_task_wdt_init((WDT_MS + 999) / 1000, true);
+#endif
+  esp_task_wdt_add(NULL);
+}
+
+void setup() {
+  // pyro outputs safe before anything else
   pinMode(PIN_TETHER, OUTPUT); digitalWrite(PIN_TETHER, LOW);
   pinMode(PIN_PARA,   OUTPUT); digitalWrite(PIN_PARA,   LOW);
-  makeTimer(&tmrChuteOff, chuteOffCb, "chute_off");
-  makeTimer(&tmrBackup,   backupCb,   "chute_bk");
+  makeTimer(&tmrChuteOff,  chuteOffCb,  "chute_off");
+  makeTimer(&tmrTetherOff, tetherOffCb, "tether_off");
+  makeTimer(&tmrBackup,    backupCb,    "chute_bk");
+
+  Serial.begin(115200);
+  // decide before the slow init below: a falling vehicle can't wait for it
+  esp_reset_reason_t rr = esp_reset_reason();
+  bool warm = rr != ESP_RST_POWERON && persistOk();
+  if (warm) recoverFromReset(millis());
+  else persist.magic = 0;
+  delay(500);
 
   for (int i = 0; i < 4; i++) {
     sv[i].setPeriodHertz(50);
@@ -929,11 +1043,13 @@ void setup() {
 
   controlInit();
 
-  setMode(STANDBY, millis());
+  if (!warm) setMode(STANDBY, millis());
+  setupWatchdog();
 }
 
 // ---------------- loop ----------------
 void loop() {
+  esp_task_wdt_reset();
   gpsPoll();
   readSerial();
 

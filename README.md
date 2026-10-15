@@ -24,7 +24,58 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 **Flight code:** Arduino IDE, board **ESP32 Dev Module**. Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo. The sketch folder must be named `dragon_flight/`. Close the serial monitor before flashing.
 
-**GPS:** must be a u-blox M8 at 38400 baud. At boot the sketch sets it to GPS + Galileo + GLONASS + SBAS, UBX NAV-PVT only at 5 Hz, and saves that to the module. This restarts the satellite search, so expect a fresh fix to take a minute or more. The ground reference needs 2 minutes of unbroken good fix, then a 60 s average while sitting still in standby. Check progress with `g`.
+**GPS:** u-blox at 38400 baud. Ours is sold as a NEO-M8N but is an M10 (SPG 5.10), which accepts the M8 config messages. At boot the sketch sets it to GPS + Galileo + GLONASS + SBAS, UBX NAV-PVT only at 10 Hz, and saves that to the module. This restarts the satellite search, so expect a fresh fix to take a minute or more. The ground reference needs 2 minutes of unbroken good fix, then a 60 s average while sitting still in standby. Check progress with `g`.
+
+## Flight sequence
+
+`dragon_flight.ino` runs a state machine. The vehicle is always in exactly one mode, and each mode has its own rules for what it does and when it moves on. Numbers below are current values. The named constants at the top of the sketch are the source of truth.
+
+```
+STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
+   │                            ▲
+   └── fall before ground known ┘
+```
+
+### Terms
+
+- **MSL**: height above mean sea level. This is what the GPS reports.
+- **AGL**: height above the launch site, `GPS altitude − ground reference`.
+- **Ground reference**: the launch site's MSL altitude, measured in STANDBY.
+- **Free fall**: the raw accelerometer reads near 0, because nothing is holding the vehicle up. On the tether or on the ground it reads about 9.8 m/s². Detected as `|a| < 3 m/s²` (`FREEFALL_ACC`) for 300 ms (`FREEFALL_MS`). Only works for the first ~3 s of a drop. After that, drag pushes the reading back toward 1 g.
+- **velD / vz**: vertical speed measured by the GPS from Doppler shift, not by differencing altitude. Much less noisy.
+
+### Modes
+
+**STANDBY**: on the ground.
+- *Does:* fins centered, nothing fires. Builds the ground reference: 2 min of unbroken good fix (`GROUND_SETTLE_MS`), then a 60 s average of still fixes (`GROUND_AVG_MS`), then follows slow drift. If the average is more than 50 m (`SITE_TOL`) from `SITE_ALT_MSL`, it assumes it rebooted in the air and uses `SITE_ALT_MSL` instead.
+- *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
+
+**ARMED**: on the tether, climbing.
+- *Does:* fins centered. At AGL ≥ 500 m (`RELEASE_AGL`) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
+- *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
+
+**GUIDED**: falling, steering.
+- *Does:* runs `controlUpdate()` and drives the fins at 50 Hz. Integrates velD to track how far it has dropped since release.
+- *Leaves → CHUTE* at the first of:
+  1. Drop estimate: release height − drop ≤ 100 m (`CHUTE_AGL`), looking 0.3 s ahead (`GPS_LAG_S`) for GPS delay.
+  2. GPS altitude ≤ 100 m AGL, same look-ahead.
+  3. The backup timer (see below), capped at 20 s (`T_GUIDE_MS`).
+
+**CHUTE**: chute nichrome on for 0.8 s (`T_CHUTE_MS`), fins centered → **LANDED**.
+
+**LANDED**: writes the flight log to flash straight away (before touchdown, in case landing cuts power), then again 30 s later. Nothing moves or fires.
+
+### Chute safety layers
+
+1. **Drop estimate and GPS altitude** (GUIDED, above). The normal path.
+2. **Backup timer.** Started at release, runs on its own hardware timer (`esp_timer`), so it fires even if `loop()` freezes or GPS is lost. It waits for the time a fall *with no air resistance* takes to reach `CHUTE_MIN_AGL` (30 m). That's the fastest possible fall, so it can never fire too late. With drag it fires early: from 500 m, at roughly 180 m.
+3. **Watchdog and recovery.** If `loop()` stops checking in for 1 s (`WDT_MS`), the chip resets. The mode, ground reference, release height and cut count are kept in memory that survives a reset or brownout, but not a full power-off. Coming back in GUIDED or CHUTE fires the chute at once. ARMED keeps watching for a fall and keeps cutting. STANDBY and LANDED carry on.
+
+The chute fires at most once. Both nichrome outputs are switched off by their own timers, not by `loop()`. Both are driven LOW before anything else at boot.
+
+### Ground commands
+
+Over USB, in STANDBY or LANDED only: `t` / `t here` / `t clear` landing target, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs.
 
 ## Control layer rules
 
@@ -35,17 +86,22 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 The serial log is CSV at 115200 baud, 5 Hz:
 `millis, mode, roll, pitch, yaw, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt, vz, vacc, sats, agl, drop, h_est, acc`
 
+The flash log columns are:
+`ms, mode, roll, pitch, yaw, p, q, r, qbar, dt, valid, d_roll, d_pitch, d_yaw, f1, f2, f3, f4, flags, cause, lat, lon, alt, vz, vacc, sats, agl, drop, h_est, acc`
+
+`f1..f4` are the fin angles actually sent to the servos, after the mixer and the ±45° clamp (deg). `flags` adds up: 1 IMU valid, 2 GPS 3D fix, 4 a fin was clamped, 8 chute fired, 16 in free fall, 32 tether nichrome on. `cause` is why the chute fired: 0 not yet, 1 drop estimate, 2 GPS altitude, 3 backup timer, 4 reboot, 5 boot fall.
+
 `vz` is GPS doppler vertical speed (m/s, up positive), `vacc` the receiver's vertical accuracy estimate (m), `agl` height above the ground reference, `drop` metres fallen since release from integrated `vz`, `h_est` release height minus `drop`, `acc` raw accelerometer magnitude (m/s², ~0 in freefall).
 
-The flash log (`/logNNN.csv`, columns listed in `logOpen()`) is 1 Hz before release and 50 Hz from 5 s before release to 30 s after the chute. See the comment at the top of `dragon_flight.ino` for the flight sequence.
+The flash log (`/logNNN.csv`, one file per boot) is 1 Hz before release and 50 Hz from 5 s before release to 30 s after the chute. The 50 Hz part lives in RAM until the chute fires, so a full power loss mid-fall loses it.
 
 ## Open issues
 
 1. **Unstable at high q̄.** `K` was designed in continuous time but runs at 50 Hz. Gusts late in the fall make roll diverge and pitch oscillate with the fins slamming ±45° (see the `sil` branch). Redesign `K` with a discrete LQR (dt = 0.02 s).
 2. **Gimbal lock.** Nose-down flight puts the BNO055's Euler pitch at −90°. Switch to quaternions or remount the IMU.
-3. **Timers are too long.** The fall takes about 13.5 s, but the timers add up to 23.8 s, so the chute would fire after impact. The chute needs a barometer trigger, and there's no barometer on board yet.
+3. **Not flight-tested.** Bench smoke test only. Nichrome burn times (`T_REL_PULSE_MS`, `T_CHUTE_MS`), the free-fall threshold and `GPS_LAG_S` are unmeasured.
 4. **q̄ is hard-coded to 0**, which turns off gain scheduling. q̄ ranges from about 430 to 1470 Pa during guided flight.
 5. **Terminal velocity doesn't match.** The fall calculation gives about 49 m/s; the paper's trim velocity is 35 m/s.
 6. **These values are guesses:** inertias, moment arms, `TRIM_US`, `US_PER_DEG` and `SV_DIR`.
-7. **Logs are lost after the drop.** They only go to serial. Log to onboard flash with LittleFS.
-8. **Undecided:** servo selection and the LoRa transmit policy.
+7. **Flight data is in RAM until the chute.** A full power loss mid-fall loses the 50 Hz flight log (the 1 Hz lines are already on flash).
+8. **`SITE_ALT_MSL` and the landing target** must be set before flying.
