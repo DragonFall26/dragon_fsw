@@ -1,0 +1,312 @@
+[
+  {
+    "id": "SYS-01",
+    "text": "All PlatformIO environments shall build without error.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "rc = 0 for flight, bench, campaign",
+    "meas": "flight: rc 0, bench: rc 0, campaign: rc 0",
+    "res": "PASS",
+    "tp": "TP-01"
+  },
+  {
+    "id": "SYS-02",
+    "text": "Flight image shall use < 50 % of RAM and of flash, to leave growth margin.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "RAM < 50 %, flash < 50 %",
+    "meas": "RAM 7.0 %, flash 27.9 %",
+    "res": "PASS",
+    "tp": "TP-01"
+  },
+  {
+    "id": "SYS-03",
+    "text": "Cutdown outputs (GPIO14 tether, GPIO13 parachute) shall be driven LOW from reset until commanded.",
+    "src": "Team",
+    "meth": "T, I",
+    "crit": "Output register LOW + output enabled at start and end of run; flight setup() drives them LOW before any other action",
+    "meas": "Campaign: LOW + enabled at start and end. Flight setup(): driven LOW after Serial.begin() and a 500 ms delay; pins float, held off only by 10 kΩ pulldowns, for ~0.5 s after reset.",
+    "res": "PARTIAL",
+    "tp": "TP-02"
+  },
+  {
+    "id": "SYS-04",
+    "text": "Flight software shall not halt if the IMU fails at boot; chute path stays live.",
+    "src": "Team",
+    "meth": "I",
+    "crit": "No unconditional wait loop in setup()",
+    "meas": "none found; bno.begin() failure only logs",
+    "res": "PASS",
+    "tp": "TP-02"
+  },
+  {
+    "id": "IMU-01",
+    "text": "BNO055 shall respond on I2C at 0x29 (SDA GPIO21, SCL GPIO22, 100 kHz) with chip ID 0xA0 and sub-sensor IDs 0xFB/0x32/0x0F.",
+    "src": "Team",
+    "meth": "T",
+    "crit": "scan finds 0x29; IDs A0 FB 32 0F",
+    "meas": "scan: 0x29; IDs A0 FB 32 0F",
+    "res": "PASS",
+    "tp": "TP-03"
+  },
+  {
+    "id": "IMU-02",
+    "text": "BNO055 shall pass its power-on self test and run NDOF fusion from init to end of run.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "self test 0x0F, err 0; opr_mode 0x0C and sys status 5 at init, stream start, stream end",
+    "meas": "self test 0x0F, err 0; init: mode 0x0C status 5; stream_start: mode 0x0C status 5; stream_end: mode 0x0C status 5",
+    "res": "PASS",
+    "tp": "TP-03"
+  },
+  {
+    "id": "IMU-03",
+    "text": "Attitude and body rates shall be available at 50 Hz with no invalid samples over 60 s, while GPS streams at 10 Hz.",
+    "src": "Team",
+    "meth": "T",
+    "crit": "3000 samples, 0 invalid (NaN or |q| = 0)",
+    "meas": "3000 samples, 0 invalid, 0 all-zero",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-04",
+    "text": "Worst-case IMU read time shall be under half the 20 ms control frame.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "max < 10000 µs",
+    "meas": "mean 6376 µs, p99 8105 µs, max 8245 µs",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-05",
+    "text": "IMU sample period shall hold 20 ms ± 1 ms with GPS traffic present.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "≥ 99 % of periods within ±1000 µs",
+    "meas": "100.00 % within; range 19950–20047 µs",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-06",
+    "text": "Gyro noise at rest shall be ≤ 0.02 rad/s (1σ) per axis.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "σ ≤ 0.02 rad/s, each axis",
+    "meas": "σ x/y/z 0.0058 / 0.0017 / 0.0014 rad/s",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-07",
+    "text": "Accelerometer magnitude at rest shall read 9.81 ± 0.3 m/s².",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "|a| mean in 9.51–10.11",
+    "meas": "9.790 m/s² (σ 0.044)",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-08",
+    "text": "Quaternion output shall be unit norm, so the nose-down fix (quaternion attitude) is available.",
+    "src": "Team §7.1",
+    "meth": "T",
+    "crit": "|q| = 1 ± 0.01",
+    "meas": "|q| 1.0000 to 1.0000",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-09",
+    "text": "At rest, attitude shall show no discontinuities and drift < 1° over 60 s.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "0 steps > 20°; drift < 1.0° per axis",
+    "meas": "0 steps; drift h/r/p 0.00 / 0.00 / 0.20°",
+    "res": "PASS",
+    "tp": "TP-04"
+  },
+  {
+    "id": "IMU-10",
+    "text": "Attitude shall be valid with the vehicle nose down (falling attitude).",
+    "src": "Team §7.1",
+    "meth": "T",
+    "crit": "No Euler flips while tipped about nose-down",
+    "meas": "Not run: needs an operator to orient the node. Current Euler mapping is expected to hit the pitch −90° singularity (§7.1).",
+    "res": "NOT TESTED",
+    "tp": ""
+  },
+  {
+    "id": "IMU-11",
+    "text": "Flight software shall detect an IMU that answers but is not producing fusion data, and mark the state invalid.",
+    "src": "Team §11",
+    "meth": "I",
+    "crit": "readState() rejects idle-mode / all-zero output, not only NaN",
+    "meas": "readState() checks only isnan(). All-zero output from an idle BNO055 (seen in TC-20261013-1707) passes as valid, level attitude.",
+    "res": "FAIL",
+    "tp": ""
+  },
+  {
+    "id": "GPS-01",
+    "text": "GPS navigation solutions shall update at 10 Hz.",
+    "src": "Paper Tbl 1",
+    "meth": "T",
+    "crit": "10 ± 0.2 Hz over 60 s",
+    "meas": "10.00 Hz (600 RMC in 60 s)",
+    "res": "PASS",
+    "tp": "TP-06"
+  },
+  {
+    "id": "GPS-02",
+    "text": "GPS receiver shall run an airborne dynamic model.",
+    "src": "Team §7.2",
+    "meth": "T",
+    "crit": "NAVSPG-DYNMODEL = 6 (airborne <1g) in RAM",
+    "meas": "RAM value 6",
+    "res": "PASS",
+    "tp": "TP-05"
+  },
+  {
+    "id": "GPS-03",
+    "text": "GPS configuration shall be stored in non-volatile memory.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "BBR and flash readback match the 9 flight keys",
+    "meas": "BBR match, flash match. Retention across a GPS power cycle not exercised.",
+    "res": "PARTIAL",
+    "tp": "TP-05"
+  },
+  {
+    "id": "GPS-04",
+    "text": "Flight software shall re-apply GPS configuration at boot, confirm the ACK, and so restore 10 Hz if the receiver lost its settings.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "ACK received; rate 1 Hz → 10 Hz",
+    "meas": "ACK yes in 24 ms; 1.00 Hz → 10.00 Hz",
+    "res": "PASS",
+    "tp": "TP-05"
+  },
+  {
+    "id": "GPS-05",
+    "text": "GPS serial link load at 10 Hz shall be ≤ 50 % of 38400 baud capacity.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "≤ 50 % of 3840 B/s",
+    "meas": "1460 B/s = 38.0 %",
+    "res": "PASS",
+    "tp": "TP-06"
+  },
+  {
+    "id": "GPS-06",
+    "text": "GPS data shall arrive intact: no checksum failures, no receive overflow.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "0 bad complete sentences; no overflow",
+    "meas": "0 bad of 1200 complete; TinyGPS++ 0 failed; overflow no",
+    "res": "PASS",
+    "tp": "TP-06"
+  },
+  {
+    "id": "GPS-07",
+    "text": "The flight GPS parser (TinyGPS++) shall decode position and altitude from this receiver.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "location and altitude valid",
+    "meas": "location valid, altitude valid, 1200 sentences parsed",
+    "res": "PASS",
+    "tp": "TP-06"
+  },
+  {
+    "id": "GPS-08",
+    "text": "No navigation epochs shall be missed over 60 s.",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "every RMC UTC step = 0.10 s",
+    "meas": "0 irregular steps of 599",
+    "res": "PASS",
+    "tp": "TP-06"
+  },
+  {
+    "id": "GPS-09",
+    "text": "Static fix quality shall be ≥ 6 satellites and HDOP ≤ 2.0 (indoor, near window).",
+    "src": "Derived",
+    "meth": "T",
+    "crit": "sats ≥ 6, HDOP ≤ 2.0",
+    "meas": "sats 12–12, HDOP mean 0.66 max 0.74, fix quality [2]",
+    "res": "PASS",
+    "tp": "TP-06"
+  },
+  {
+    "id": "GPS-10",
+    "text": "Parachute shall deploy at 100 ± 10 m AGL from GPS altitude (no barometer).",
+    "src": "Paper §VII, Team",
+    "meth": "T, A",
+    "crit": "Static 2σ altitude + one epoch of descent ≤ 10 m (necessary, not sufficient)",
+    "meas": "static σ 0.84 m, p2p 3.4 m; 2σ + 4.9 m/epoch at 49 m/s = 6.6 m of ±10 m. Dynamic error and latency not tested.",
+    "res": "PARTIAL",
+    "tp": "TP-06"
+  },
+  {
+    "id": "MIS-01",
+    "text": "Mission events shall occur within the ~13.5 s fall from 500 m (chute before impact).",
+    "src": "Paper §VII",
+    "meth": "A",
+    "crit": "chute trigger time < 13.5 s after release",
+    "meas": "Flight code uses fixed timers: T_ARM 3000 + T_GUIDE 20000 ms = chute at 23.0 s, after impact. No GPS-altitude trigger.",
+    "res": "FAIL",
+    "tp": ""
+  },
+  {
+    "id": "ACT-01",
+    "text": "Grid fins shall deflect ±45° on command through the mixer.",
+    "src": "Paper Tbl 1",
+    "meth": "T",
+    "crit": "-",
+    "meas": "Servos not selected or enabled.",
+    "res": "NOT TESTED",
+    "tp": ""
+  },
+  {
+    "id": "CUT-01",
+    "text": "Tether cutdown shall fire at 500 ± 100 m from GPS altitude.",
+    "src": "Paper §III.B, Team",
+    "meth": "T",
+    "crit": "-",
+    "meas": "Cutdowns disabled for this campaign.",
+    "res": "NOT TESTED",
+    "tp": ""
+  },
+  {
+    "id": "CUT-02",
+    "text": "Parachute nichrome shall release the chute when energized for T_CHUTE.",
+    "src": "Team",
+    "meth": "T",
+    "crit": "-",
+    "meas": "Cutdowns disabled for this campaign.",
+    "res": "NOT TESTED",
+    "tp": ""
+  },
+  {
+    "id": "LOG-01",
+    "text": "Flight data shall be logged onboard and survive power loss.",
+    "src": "Team §7.7",
+    "meth": "T",
+    "crit": "-",
+    "meas": "Flight image not run on hardware (it would energize GPIO13 after 23 s).",
+    "res": "NOT TESTED",
+    "tp": ""
+  },
+  {
+    "id": "PWR-01",
+    "text": "Power system shall supply servos, avionics and cutdowns at peak load.",
+    "src": "Team §3",
+    "meth": "T",
+    "crit": "-",
+    "meas": "Servos not selected; avionics powered from USB.",
+    "res": "NOT TESTED",
+    "tp": ""
+  }
+]

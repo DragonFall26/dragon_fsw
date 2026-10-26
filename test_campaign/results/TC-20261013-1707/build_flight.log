@@ -1,0 +1,134 @@
+Processing flight (platform: espressif32; board: esp32dev; framework: arduino)
+--------------------------------------------------------------------------------
+Verbose mode can be enabled via `-v, --verbose` option
+CONFIGURATION: https://docs.platformio.org/page/boards/espressif32/esp32dev.html
+PLATFORM: Espressif 32 (7.1.3) > Espressif ESP32 Dev Module
+HARDWARE: ESP32 240MHz, 320KB RAM, 4MB Flash
+DEBUG: Current (cmsis-dap) External (cmsis-dap, esp-bridge, esp-prog, iot-bus-jtag, jlink, minimodule, olimex-arm-usb-ocd, olimex-arm-usb-ocd-h, olimex-arm-usb-tiny-h, olimex-jtag-tiny, tumpa)
+PACKAGES: 
+ - framework-arduinoespressif32 @ 4.20017.260907+sha.dcc1105b 
+ - tool-esptoolpy @ 2.41100.260830 (4.11.0) 
+ - toolchain-xtensa-esp32 @ 8.4.0+2021r2-patch5
+Converting dragon_flight.ino
+LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf
+LDF Modes: Finder ~ chain, Compatibility ~ soft
+Found 38 compatible libraries
+Scanning dependencies...
+Dependency Graph
+|-- Adafruit BNO055 @ 1.6.4
+|-- Adafruit Unified Sensor @ 1.1.15
+|-- TinyGPSPlus @ 1.1.0
+|-- ESP32Servo @ 3.2.1
+|-- LittleFS @ 2.0.0
+|-- Preferences @ 2.0.0
+|-- Wire @ 2.0.0
+|-- Adafruit BusIO @ 1.17.4
+Building in release mode
+Compiling .pio/build/flight/src/control.cpp.o
+Compiling .pio/build/flight/src/pio/flight.cpp.o
+Building .pio/build/flight/bootloader.bin
+Generating partitions .pio/build/flight/partitions.bin
+esptool.py v4.11.0
+Creating esp32 image...
+Merged 1 ELF section
+Successfully created esp32 image.
+Compiling .pio/build/flight/libaa1/Wire/Wire.cpp.o
+Compiling .pio/build/flight/lib2e2/SPI/SPI.cpp.o
+Compiling .pio/build/flight/libf90/Adafruit BusIO/Adafruit_BusIO_Register.cpp.o
+Compiling .pio/build/flight/libf90/Adafruit BusIO/Adafruit_GenericDevice.cpp.o
+Compiling .pio/build/flight/libf90/Adafruit BusIO/Adafruit_I2CDevice.cpp.o
+Compiling .pio/build/flight/libf90/Adafruit BusIO/Adafruit_SPIDevice.cpp.o
+Compiling .pio/build/flight/lib08c/Adafruit Unified Sensor/Adafruit_Sensor.cpp.o
+Compiling .pio/build/flight/lib3cd/Adafruit BNO055/Adafruit_BNO055.cpp.o
+Compiling .pio/build/flight/lib99b/TinyGPSPlus/TinyGPS++.cpp.o
+Compiling .pio/build/flight/lib2bd/ESP32Servo/ESP32PWM.cpp.o
+Archiving .pio/build/flight/libaa1/libWire.a
+Archiving .pio/build/flight/lib2e2/libSPI.a
+Indexing .pio/build/flight/libaa1/libWire.a
+Compiling .pio/build/flight/lib2bd/ESP32Servo/ESP32Servo.cpp.o
+Indexing .pio/build/flight/lib2e2/libSPI.a
+Compiling .pio/build/flight/lib8d4/FS/FS.cpp.o
+Archiving .pio/build/flight/libf90/libAdafruit BusIO.a
+Archiving .pio/build/flight/lib08c/libAdafruit Unified Sensor.a
+Indexing .pio/build/flight/lib08c/libAdafruit Unified Sensor.a
+Indexing .pio/build/flight/libf90/libAdafruit BusIO.a
+Compiling .pio/build/flight/lib8d4/FS/vfs_api.cpp.o
+Compiling .pio/build/flight/lib0de/LittleFS/LittleFS.cpp.o
+Compiling .pio/build/flight/lib76a/Preferences/Preferences.cpp.o
+Archiving .pio/build/flight/lib3cd/libAdafruit BNO055.a
+Indexing .pio/build/flight/lib3cd/libAdafruit BNO055.a
+Compiling .pio/build/flight/FrameworkArduino/Esp.cpp.o
+Archiving .pio/build/flight/lib99b/libTinyGPSPlus.a
+Compiling .pio/build/flight/FrameworkArduino/FirmwareMSC.cpp.o
+Indexing .pio/build/flight/lib99b/libTinyGPSPlus.a
+Compiling .pio/build/flight/FrameworkArduino/FunctionalInterrupt.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/HWCDC.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/HardwareSerial.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/IPAddress.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/IPv6Address.cpp.o
+Archiving .pio/build/flight/lib2bd/libESP32Servo.a
+Compiling .pio/build/flight/FrameworkArduino/MD5Builder.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/Print.cpp.o
+Indexing .pio/build/flight/lib2bd/libESP32Servo.a
+Compiling .pio/build/flight/FrameworkArduino/Stream.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/StreamString.cpp.o
+Archiving .pio/build/flight/lib0de/libLittleFS.a
+Indexing .pio/build/flight/lib0de/libLittleFS.a
+Archiving .pio/build/flight/lib8d4/libFS.a
+Indexing .pio/build/flight/lib8d4/libFS.a
+Compiling .pio/build/flight/FrameworkArduino/Tone.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/USB.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/USBCDC.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/USBMSC.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/WMath.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/WString.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/base64.cpp.o
+Archiving .pio/build/flight/lib76a/libPreferences.a
+Indexing .pio/build/flight/lib76a/libPreferences.a
+Compiling .pio/build/flight/FrameworkArduino/cbuf.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-adc.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-bt.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-cpu.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-dac.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-gpio.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-i2c-slave.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-i2c.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-ledc.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-matrix.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-misc.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-psram.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-rgb-led.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-rmt.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-sigmadelta.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-spi.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-time.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-timer.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-tinyusb.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-touch.c.o
+Compiling .pio/build/flight/FrameworkArduino/esp32-hal-uart.c.o
+Compiling .pio/build/flight/FrameworkArduino/firmware_msc_fat.c.o
+Compiling .pio/build/flight/FrameworkArduino/libb64/cdecode.c.o
+Compiling .pio/build/flight/FrameworkArduino/libb64/cencode.c.o
+Compiling .pio/build/flight/FrameworkArduino/main.cpp.o
+Compiling .pio/build/flight/FrameworkArduino/stdlib_noniso.c.o
+Compiling .pio/build/flight/FrameworkArduino/wiring_pulse.c.o
+Compiling .pio/build/flight/FrameworkArduino/wiring_shift.c.o
+Archiving .pio/build/flight/libFrameworkArduino.a
+Indexing .pio/build/flight/libFrameworkArduino.a
+Linking .pio/build/flight/firmware.elf
+Retrieving maximum program size .pio/build/flight/firmware.elf
+Checking size .pio/build/flight/firmware.elf
+Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
+RAM:   [=         ]   7.0% (used 22956 bytes from 327680 bytes)
+Flash: [===       ]  27.9% (used 365785 bytes from 1310720 bytes)
+Building .pio/build/flight/firmware.bin
+esptool.py v4.11.0
+Creating esp32 image...
+Merged 2 ELF sections
+Successfully created esp32 image.
+========================= [SUCCESS] Took 4.18 seconds =========================
+
+Environment    Status    Duration
+-------------  --------  ------------
+flight         SUCCESS   00:00:04.184
+========================= 1 succeeded in 00:00:04.184 =========================

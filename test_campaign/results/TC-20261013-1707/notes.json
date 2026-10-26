@@ -1,0 +1,4 @@
+[
+  ["F-1", "Anomaly, open",
+   "All 3000 IMU samples in this run are zero. The BNO055 passed ID and self-test checks, but its status read 0 (idle) one second after begin(), and reads took about 9.5 ms against about 5.5 ms normally. Superseded by TC-20261013-1715, which repeated the campaign cleanly with sensor mode logging added."]
+]
