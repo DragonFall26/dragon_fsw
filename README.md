@@ -10,6 +10,11 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 | `control.h` | Interface between the hardware and control layers |
 | `control.cpp` | LQR controller (placeholder gains) |
 | `calc_k.py` | Computes the LQR gain `K` on a laptop |
+| `imu_servo_test/` | Bench sketch: tip the IMU and the fins follow |
+| `test_campaign/` | Sensor test campaign from 2026-10-13: firmware, scripts, reports |
+| `platformio.ini`, `pio/` | PlatformIO build setup. `pio/*.cpp` pull in the sketches, since PlatformIO can't build an `.ino` in a subfolder |
+| `.vscode/The_Code.py` | HrishikeshaRout-dev's 6-DOF Python sim (standalone study) |
+| `DRAGON_notes.md` | Every decision, bug and test result so far |
 
 ## Branches
 
@@ -22,7 +27,23 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 **Gains:** `python3 calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `control.cpp`.
 
-**Flight code:** Arduino IDE, board **ESP32 Dev Module**. Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo. The sketch folder must be named `dragon_flight/`. Close the serial monitor before flashing.
+**Building (PlatformIO):** each build target is an env in `platformio.ini`.
+
+| Env | Builds | Drives cutdowns? |
+|---|---|---|
+| `bench` (default) | `imu_servo_test/`: tip the IMU, fins follow | No |
+| `flight` | `dragon_flight.ino` + `control.cpp` | **Yes** |
+| `campaign` | `test_campaign/campaign.ino`: IMU and GPS tests | No, holds them LOW |
+
+```
+pio run -e flight              # build only
+pio run -e flight -t upload    # build and flash
+pio device monitor             # serial console, 115200 baud
+```
+
+A bare `pio run` or the VS Code upload button uses `bench`, so flashing the flight code always takes `-e flight`. Close the serial monitor before flashing.
+
+**Flight code without PlatformIO:** Arduino IDE, board **ESP32 Dev Module**. Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo. The sketch folder must be named `dragon_flight/`.
 
 **GPS:** u-blox at 38400 baud. Ours is sold as a NEO-M8N but is an M10 (SPG 5.10), which accepts the M8 config messages. At boot the sketch sets it to GPS + Galileo + GLONASS + SBAS, UBX NAV-PVT only at 10 Hz, and saves that to the module. This restarts the satellite search, so expect a fresh fix to take a minute or more. The ground reference needs 2 minutes of unbroken good fix, then a 60 s average while sitting still in standby. Check progress with `g`.
 
