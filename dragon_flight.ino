@@ -181,6 +181,7 @@ struct Persist {
 RTC_NOINIT_ATTR Persist persist;
 const uint32_t PERSIST_MAGIC = 0x464C5433;
 bool recovered = false;
+void savePersist();   // used before its definition; pio doesn't auto-declare like the arduino ide
 
 double tgt_lat = TARGET_LAT, tgt_lon = TARGET_LON;
 bool   tgt_marked = false;
