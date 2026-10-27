@@ -1046,6 +1046,7 @@ void setup() {
 
   if (!warm) setMode(STANDBY, millis());
   setupWatchdog();
+  Serial.println("ms,mode,roll,pitch,yaw,d_roll,d_pitch,d_yaw,f1,f2,f3,f4,lat,lon,hmsl,vz,vacc,sats,agl,drop,h_est,acc");
 }
 
 // ---------------- loop ----------------
