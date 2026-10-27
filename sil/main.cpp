@@ -58,7 +58,7 @@ void usage() {
   printf("usage: sil [--mount ideal|body|nose-level] [--release S] [--wind N,E]\n"
          "           [--tmax S] [--tau S] [--rate DEG/S] [--alt M] [--init R,P,Y]\n"
          "           [--flip-servo 0-3] [--imu-fail] [--kick T,P,Q,R] [--out DIR]\n"
-         "           [--gps-lag S] [--gps-off] [--seed N]\n");
+         "           [--gps-lag S] [--gps-tau S] [--gps-off] [--seed N]\n");
 }
 
 bool parse(int argc, char **argv) {
@@ -80,6 +80,7 @@ bool parse(int argc, char **argv) {
     else if (a == "--gps-lag")    sil::gps_p.lag_s = atof(val());
     else if (a == "--gps-off")    sil::gps_p.off = true;
     else if (a == "--seed")       sil::gps_p.seed = (unsigned)atoi(val());
+    else if (a == "--gps-tau")    sil::gps_p.err_tau = atof(val());
     else { usage(); return false; }
   }
   if (O.mount != "ideal" && O.mount != "body" && O.mount != "nose-level") { usage(); return false; }
