@@ -7,7 +7,7 @@
 namespace sil {
 
 struct PlantParams {
-  double m        = 1.64;
+  double m        = 2.20;         // docs/node_parameters.md (estimate). paper 1.64
   double g        = 9.81;
   double rho0     = 1.225;
   double site_msl = 0.0;          // ground elevation, m
@@ -58,6 +58,7 @@ struct Plant {
   void   alpha_beta(double &a, double &b) const;
   void   dcm(double C[3][3]) const;
   void   dev_euler(double &roll, double &pitch, double &yaw) const;   // about nose-down trim
+  void   spec_force(double t, double f[3]) const;   // what an accelerometer reads, body, m/s^2
 
 private:
   void deriv(const double *s, double t, double *ds) const;

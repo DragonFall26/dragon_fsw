@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <random>
 
 namespace {
 
@@ -22,11 +23,14 @@ const double JUMP_DEG = 30.0;                    // imu step that counts as a ju
 
 struct Opts {
   std::string mount = "ideal";   // ideal | body | nose-level
-  double release = 0;            // s after setup() ends
+  double release = -1;           // s after setup() ends (V1 style). -1 = when the tether burns through
+  double launch = 240;           // s after boot the balloon lets go of the ground
+  double ascent = 4;             // m/s balloon climb. guess
+  double burn = 0.3;             // s of tether pin HIGH to burn through the line. guess, unmeasured
   double wind_n = 0, wind_e = 0;
-  double t_max = 60;
+  double t_max = 600;
   double tau = 0.02, rate = 600;
-  double alt = 500;
+  double alt = 0;                // m, start on the ground
   double r0 = 3, p0 = 2, y0 = 2; // deg from nose-down trim
   int flip = -1;                 // servo whose real direction is reversed
   bool imu_fail = false;
@@ -37,6 +41,7 @@ struct Opts {
 Opts O;
 sil::Plant plant;
 double t_release = -1;
+double t_tether_on = -1;
 FILE *truth = nullptr;
 
 bool   impact = false;
@@ -67,6 +72,9 @@ bool parse(int argc, char **argv) {
     auto val = [&]() -> const char * { return i + 1 < argc ? argv[++i] : ""; };
     if      (a == "--mount")      O.mount = val();
     else if (a == "--release")    O.release = atof(val());
+    else if (a == "--launch")     O.launch = atof(val());
+    else if (a == "--ascent")     O.ascent = atof(val());
+    else if (a == "--burn")       O.burn = atof(val());
     else if (a == "--wind")       sscanf(val(), "%lf,%lf", &O.wind_n, &O.wind_e);
     else if (a == "--tmax")       O.t_max = atof(val());
     else if (a == "--tau")        O.tau = atof(val());
@@ -96,8 +104,10 @@ void record(double t) {
     last_mode = md;
   }
 
-  double r, p, y, a, b;
+  double r, p, y, a, b, f[3];
   plant.dev_euler(r, p, y);
+  plant.spec_force(t, f);
+  double fmag = sqrt(f[0]*f[0] + f[1]*f[1] + f[2]*f[2]);
   plant.alpha_beta(a, b);
 
   if (md == GUIDED) {
@@ -117,7 +127,7 @@ void record(double t) {
     "%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,"
     "%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,"
     "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
-    "%.2f,%.2f,%d,%.2f,%.2f,%.2f\n",
+    "%.2f,%.2f,%d,%.2f,%.2f,%.2f,%d,%d,%.2f,%.2f,%d\n",
     t, md, plant.alt(), plant.airspeed(), plant.qbar(), a * R2DEG, b * R2DEG,
     r * R2DEG, p * R2DEG, y * R2DEG,
     plant.x[10] * R2DEG, plant.x[11] * R2DEG, plant.x[12] * R2DEG,
@@ -126,12 +136,16 @@ void record(double t) {
     fin[0], fin[1], fin[2], fin[3],
     plant.fin[0] * R2DEG, plant.fin[1] * R2DEG, plant.fin[2] * R2DEG, plant.fin[3] * R2DEG,
     plant.x[0], plant.x[1], plant.t_chute >= 0 ? 1 : 0,
-    sil::gps_last_alt() - plant.P.site_msl, agl, h_est);
+    sil::gps_last_alt() - plant.P.site_msl, agl, h_est,
+    sil::pins[PIN_TETHER], sil::pins[PIN_PARA], fmag, accMag, st.valid ? 1 : 0);
 }
 
 void summary() {
-  printf("scenario  mount=%s release=+%.1fs wind=%.1f,%.1f tau=%.3f rate=%.0f flip=%d imu_fail=%d\n",
-         O.mount.c_str(), O.release, O.wind_n, O.wind_e, O.tau, O.rate, O.flip, (int)O.imu_fail);
+  printf("scenario  mount=%s wind=%.1f,%.1f tau=%.3f rate=%.0f flip=%d imu_fail=%d seed=%u\n",
+         O.mount.c_str(), O.wind_n, O.wind_e, O.tau, O.rate, O.flip, (int)O.imu_fail, sil::gps_p.seed);
+  if (O.release >= 0) printf("          release on a timer, +%.1f s after setup (V1 style)\n", O.release);
+  else printf("          launch %.0f s, ascent %.1f m/s, tether burn %.2f s, gps lag %.2f s\n",
+              O.launch, O.ascent, O.burn, sil::gps_p.lag_s);
   if (O.kick_p || O.kick_q || O.kick_r)
     printf("          kick p,q,r = %.0f,%.0f,%.0f deg/s\n", O.kick_p, O.kick_q, O.kick_r);
   for (auto &e : events) printf("  t=%6.2f s  alt=%6.1f m  %s\n", e.t, e.alt, e.what.c_str());
@@ -156,12 +170,24 @@ void summary() {
 
 // ---- hooks the mocks call ----
 
+// bno055 noise (H1). gyro measured on the bench (TC-20261013-1715, sigma <= 0.006), others guesses
+const double IMU_EUL_SIGMA = 0.05;    // deg, guess
+const double IMU_GYR_SIGMA = 0.006;   // rad/s, measured upper bound
+const double IMU_ACC_SIGMA = 0.02;    // m/s^2, guess
+std::mt19937 imu_rng;
+std::normal_distribution<double> imu_n01(0.0, 1.0);
+
+// adafruit lib output steps: euler 1/16 deg, gyro 1/16 dps (in rad/s), accel 0.01 m/s^2
+double quant(double v, double step) { return step * std::round(v / step); }
+
 sil::ImuOut sil::imu_read() {
   double r, p, y, w[3] = {plant.x[10], plant.x[11], plant.x[12]}, ws[3];
+  double f[3], fs[3];
+  plant.spec_force(sil::t_us * 1e-6, f);
   if (O.mount == "ideal") {
     // what the flight code assumes: euler about nose-down trim, body rates
     plant.dev_euler(r, p, y);
-    for (int i = 0; i < 3; i++) ws[i] = w[i];
+    for (int i = 0; i < 3; i++) { ws[i] = w[i]; fs[i] = f[i]; }
   } else {
     // sensor->body. body: sensor x along nose. nose-level: sensor z along nose.
     double S[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
@@ -177,13 +203,23 @@ sil::ImuOut sil::imu_read() {
         for (int k = 0; k < 3; k++) Cs[i][j] += C[i][k] * S[k][j];
       }
     sil::dcm_to_euler(Cs, r, p, y);
-    for (int i = 0; i < 3; i++) ws[i] = S[0][i]*w[0] + S[1][i]*w[1] + S[2][i]*w[2];
+    for (int i = 0; i < 3; i++) {
+      ws[i] = S[0][i]*w[0] + S[1][i]*w[1] + S[2][i]*w[2];
+      fs[i] = S[0][i]*f[0] + S[1][i]*f[1] + S[2][i]*f[2];
+    }
   }
   sil::ImuOut o;
-  o.heading = (float)fmod(y * R2DEG + 360.0, 360.0);
-  o.roll  = (float)(r * R2DEG);
-  o.pitch = (float)(p * R2DEG);
-  o.gx = (float)ws[0]; o.gy = (float)ws[1]; o.gz = (float)ws[2];
+  const double EUL = 1.0 / 16, GYR = 1.0 / 16 / R2DEG, ACC = 0.01;
+  auto n = [](double s) { return s * imu_n01(imu_rng); };
+  o.heading = (float)quant(fmod(y * R2DEG + n(IMU_EUL_SIGMA) + 360.0, 360.0), EUL);
+  o.roll  = (float)quant(r * R2DEG + n(IMU_EUL_SIGMA), EUL);
+  o.pitch = (float)quant(p * R2DEG + n(IMU_EUL_SIGMA), EUL);
+  o.gx = (float)quant(ws[0] + n(IMU_GYR_SIGMA), GYR);
+  o.gy = (float)quant(ws[1] + n(IMU_GYR_SIGMA), GYR);
+  o.gz = (float)quant(ws[2] + n(IMU_GYR_SIGMA), GYR);
+  o.ax = (float)quant(fs[0] + n(IMU_ACC_SIGMA), ACC);
+  o.ay = (float)quant(fs[1] + n(IMU_ACC_SIGMA), ACC);
+  o.az = (float)quant(fs[2] + n(IMU_ACC_SIGMA), ACC);
   return o;
 }
 
@@ -193,6 +229,20 @@ void sil::advance_us(uint64_t us) {
     double t = sil::t_us * 1e-6;
     double dt = chunk * 1e-6;
 
+    if (!plant.released) {
+      // H5: ground, then balloon ascent. hangs nose-down from the tether
+      double h = O.alt + (t > O.launch ? O.ascent * (t - O.launch) : 0);
+      double vd = t > O.launch ? -O.ascent : 0, C[3][3];
+      plant.dcm(C);
+      plant.x[2] = -h;
+      for (int i = 0; i < 3; i++) plant.x[3 + i] = C[2][i] * vd;
+      if (sil::pins[PIN_TETHER]) {
+        if (t_tether_on < 0) { t_tether_on = t; event(t, "tether pin HIGH"); }
+      } else {
+        t_tether_on = -1;
+      }
+      if (O.release < 0 && t_tether_on >= 0 && t - t_tether_on >= O.burn) t_release = t;
+    }
     if (!plant.released && t_release >= 0 && t >= t_release) {
       plant.released = true;
       event(t, "release");
@@ -220,6 +270,7 @@ void sil::advance_us(uint64_t us) {
 
     sil::t_us += chunk;
     us -= chunk;
+    sil::timers_run();
     t = sil::t_us * 1e-6;
 
     if (t >= next_gps) {
@@ -252,7 +303,8 @@ int main(int argc, char **argv) {
   fprintf(truth,
     "t,mode,alt,V,qbar,alpha,beta,roll,pitch,yaw,p,q,r,"
     "meas_roll,meas_pitch,meas_yaw,cmd_roll,cmd_pitch,cmd_yaw,"
-    "fc1,fc2,fc3,fc4,fa1,fa2,fa3,fa4,north,east,chute,gps_alt,v2_agl,v2_h_est\n");
+    "fc1,fc2,fc3,fc4,fa1,fa2,fa3,fa4,north,east,chute,gps_alt,v2_agl,v2_h_est,"
+    "pin_tether,pin_para,acc_true,v2_acc,v2_valid\n");
 
   plant.P.tau = O.tau;
   plant.P.rate_max = O.rate;
@@ -262,9 +314,10 @@ int main(int argc, char **argv) {
   plant.init(O.alt, O.r0 / R2DEG, O.p0 / R2DEG, O.y0 / R2DEG);
   sil::imu_present = !O.imu_fail;
   sil::gps_init();
+  imu_rng.seed(sil::gps_p.seed + 1000);
 
   setup();
-  t_release = sil::t_us * 1e-6 + O.release;
+  if (O.release >= 0) t_release = sil::t_us * 1e-6 + O.release;
 
   while (!impact && sil::t_us * 1e-6 < O.t_max) {
     loop();

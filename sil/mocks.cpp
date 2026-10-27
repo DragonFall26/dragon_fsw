@@ -2,6 +2,9 @@
 #include "Arduino.h"
 #include "Wire.h"
 #include "LittleFS.h"
+#include "esp_timer.h"
+#include <memory>
+#include <vector>
 
 namespace sil {
 uint64_t t_us = 0;
@@ -14,6 +17,29 @@ FILE *serial_out = stdout;
 HardwareSerial Serial(0);
 TwoWire Wire;
 LittleFSFS LittleFS;
+
+static std::vector<std::unique_ptr<esp_timer>> timers;
+
+esp_err_t esp_timer_create(const esp_timer_create_args_t *a, esp_timer_handle_t *h) {
+  timers.push_back(std::unique_ptr<esp_timer>(new esp_timer{a->callback, a->arg, 0, false}));
+  *h = timers.back().get();
+  return ESP_OK;
+}
+esp_err_t esp_timer_start_once(esp_timer_handle_t h, uint64_t us) {
+  if (h->active) return ESP_FAIL;   // like the real one: already running
+  h->deadline_us = sil::t_us + us;
+  h->active = true;
+  return ESP_OK;
+}
+esp_err_t esp_timer_stop(esp_timer_handle_t h) {
+  if (!h->active) return ESP_FAIL;
+  h->active = false;
+  return ESP_OK;
+}
+void sil::timers_run() {
+  for (auto &t : timers)
+    if (t->active && t->deadline_us <= sil::t_us) { t->active = false; t->cb(t->arg); }
+}
 
 unsigned long millis() { return (unsigned long)(sil::t_us / 1000); }
 unsigned long micros() { return (unsigned long)sil::t_us; }

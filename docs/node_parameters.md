@@ -12,7 +12,7 @@ Status: **Measured**, **Derived** (calculated from other values, show the math),
 | Diameter | 0.115 m | Paper | Paper |
 | Length | 0.785 m | Paper | Paper |
 
-Other mass values in use: paper 1.64 kg, SIL plant (`sil/plant.h`) 1.64 kg, `The_Code.py` 4.0 kg (notes B28).
+Other mass values: paper 1.64 kg, `The_Code.py` 4.0 kg (notes B28). The SIL plant uses 2.20 kg since 2026-10-27.
 
 ## Recovery
 

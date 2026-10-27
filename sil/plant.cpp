@@ -166,6 +166,21 @@ void Plant::deriv(const double *s, double t, double *ds) const {
   ds[12] = (Mo[2] + (I[0] - I[1]) * p * q) / I[2];
 }
 
+// specific force = all forces except gravity, / m. hanging or on the ground the
+// tether/ground holds it up: reads 1 g up. falling: forces from deriv() minus gravity
+void Plant::spec_force(double t, double f[3]) const {
+  double C[3][3];
+  dcm(C);
+  for (int i = 0; i < 3; i++) f[i] = -P.g * C[2][i];
+  if (!released) return;
+  double ds[13];
+  deriv(x, t, ds);
+  double u = x[3], v = x[4], w = x[5], p = x[10], q = x[11], r = x[12];
+  f[0] += ds[3] - (r*v - q*w);   // F/m = dv/dt minus the rotating-frame terms
+  f[1] += ds[4] - (p*w - r*u);
+  f[2] += ds[5] - (q*u - p*v);
+}
+
 void Plant::step(double dt, double t, const double fin_cmd_deg[4]) {
   // servo: first order lag, then rate limit
   for (int i = 0; i < 4; i++) {

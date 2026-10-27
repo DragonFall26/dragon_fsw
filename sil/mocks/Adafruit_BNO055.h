@@ -28,6 +28,10 @@ public:
       e->gyro.x = m.gx;
       e->gyro.y = m.gy;
       e->gyro.z = m.gz;
+    } else if (type == VECTOR_ACCELEROMETER) {
+      e->acceleration.x = m.ax;
+      e->acceleration.y = m.ay;
+      e->acceleration.z = m.az;
     }
     return true;
   }
