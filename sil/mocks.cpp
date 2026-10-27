@@ -1,6 +1,7 @@
 #include <cstdarg>
 #include "Arduino.h"
 #include "Wire.h"
+#include "LittleFS.h"
 
 namespace sil {
 uint64_t t_us = 0;
@@ -13,6 +14,7 @@ FILE *serial_out = stdout;
 
 HardwareSerial Serial(0);
 TwoWire Wire;
+LittleFSFS LittleFS;
 
 unsigned long millis() { return (unsigned long)(sil::t_us / 1000); }
 unsigned long micros() { return (unsigned long)sil::t_us; }

@@ -5,6 +5,10 @@
 #include <cstddef>
 #include <cmath>
 #include <math.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>   // the real esp32 Arduino.h pulls these in too
 #include "sim_io.h"
 
 #define PI     3.1415926535897932384626433832795
@@ -28,6 +32,8 @@ public:
   size_t setRxBufferSize(size_t n) { return n; }
   int available() { return 0; }
   int read() { return -1; }
+  size_t write(uint8_t) { return 1; }                      // STUB (H6): bytes to the gps are dropped
+  size_t write(const uint8_t *, size_t n) { return n; }
   size_t printf(const char *fmt, ...);
   size_t print(const char *s);
   size_t println(const char *s);

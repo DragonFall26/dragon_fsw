@@ -2,7 +2,7 @@
 // flies it through the 6-DOF plant. flight files are not modified.
 
 #include "Arduino.h"
-#include "../flight_code.ino"
+#include "../dragon_flight.ino"
 
 #include "plant.h"
 #include <cstdlib>
@@ -18,7 +18,6 @@ const double LAT0 = 30.2849, LON0 = -97.7341;   // arbitrary site
 const double EARTH_R = 6371000.0;
 const double REC_DT = 0.01;                      // truth log period, s
 const double JUMP_DEG = 30.0;                    // imu step that counts as a jump
-const char *MODE_NAME[] = {"BOOT", "STANDBY", "GUIDED", "CHUTE", "LANDED"};
 
 struct Opts {
   std::string mount = "ideal";   // ideal | body | nose-level
