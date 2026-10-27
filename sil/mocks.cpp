@@ -8,7 +8,6 @@ uint64_t t_us = 0;
 int pins[NPINS] = {0};
 int servo_us[NPINS] = {0};
 bool imu_present = true;
-GpsFix gps_fix = {false, 0, 0, 0};
 FILE *serial_out = stdout;
 }
 

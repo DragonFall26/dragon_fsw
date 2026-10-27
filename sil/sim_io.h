@@ -23,8 +23,13 @@ struct ImuOut {
 extern bool imu_present;           // false simulates bno.begin() failing
 ImuOut imu_read();                 // defined by harness
 
-struct GpsFix { bool valid; double lat, lng, alt; };
-extern GpsFix gps_fix;
+// Serial1 <-> gps mock (gps_mock.cpp)
+int  gps_rx_available();
+int  gps_rx_read();
+void gps_tx(uint8_t b);
+void gps_rx_cap(size_t n);
+long gps_dropped();
+double gps_last_drop_t();   // s, -1 = none
 
 extern FILE *serial_out;           // where Serial.printf goes
 

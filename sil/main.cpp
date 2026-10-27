@@ -5,6 +5,7 @@
 #include "../dragon_flight.ino"
 
 #include "plant.h"
+#include "gps_mock.h"
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -56,7 +57,8 @@ float  prev_r = 0, prev_y = 0;
 void usage() {
   printf("usage: sil [--mount ideal|body|nose-level] [--release S] [--wind N,E]\n"
          "           [--tmax S] [--tau S] [--rate DEG/S] [--alt M] [--init R,P,Y]\n"
-         "           [--flip-servo 0-3] [--imu-fail] [--kick T,P,Q,R] [--out DIR]\n");
+         "           [--flip-servo 0-3] [--imu-fail] [--kick T,P,Q,R] [--out DIR]\n"
+         "           [--gps-lag S] [--gps-off] [--seed N]\n");
 }
 
 bool parse(int argc, char **argv) {
@@ -75,6 +77,9 @@ bool parse(int argc, char **argv) {
     else if (a == "--imu-fail")   O.imu_fail = true;
     else if (a == "--kick")       sscanf(val(), "%lf,%lf,%lf,%lf", &O.kick_t, &O.kick_p, &O.kick_q, &O.kick_r);
     else if (a == "--out")        O.out = val();
+    else if (a == "--gps-lag")    sil::gps_p.lag_s = atof(val());
+    else if (a == "--gps-off")    sil::gps_p.off = true;
+    else if (a == "--seed")       sil::gps_p.seed = (unsigned)atoi(val());
     else { usage(); return false; }
   }
   if (O.mount != "ideal" && O.mount != "body" && O.mount != "nose-level") { usage(); return false; }
@@ -111,7 +116,7 @@ void record(double t) {
     "%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,"
     "%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,"
     "%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,"
-    "%.2f,%.2f,%d\n",
+    "%.2f,%.2f,%d,%.2f,%.2f,%.2f\n",
     t, md, plant.alt(), plant.airspeed(), plant.qbar(), a * R2DEG, b * R2DEG,
     r * R2DEG, p * R2DEG, y * R2DEG,
     plant.x[10] * R2DEG, plant.x[11] * R2DEG, plant.x[12] * R2DEG,
@@ -119,7 +124,8 @@ void record(double t) {
     cmd.d_roll, cmd.d_pitch, cmd.d_yaw,
     fin[0], fin[1], fin[2], fin[3],
     plant.fin[0] * R2DEG, plant.fin[1] * R2DEG, plant.fin[2] * R2DEG, plant.fin[3] * R2DEG,
-    plant.x[0], plant.x[1], plant.t_chute >= 0 ? 1 : 0);
+    plant.x[0], plant.x[1], plant.t_chute >= 0 ? 1 : 0,
+    sil::gps_last_alt() - plant.P.site_msl, agl, h_est);
 }
 
 void summary() {
@@ -141,6 +147,7 @@ void summary() {
   } else {
     printf("  guided: never entered\n");
   }
+  printf("  gps: %ld bytes dropped by a full uart buffer, last at t=%.2f s\n", sil::gps_dropped(), sil::gps_last_drop_t());
   printf("  logs: %s/truth.csv  %s/serial.log\n", O.out.c_str(), O.out.c_str());
 }
 
@@ -216,10 +223,13 @@ void sil::advance_us(uint64_t us) {
 
     if (t >= next_gps) {
       next_gps += 0.1;
-      sil::gps_fix.valid = true;
-      sil::gps_fix.lat = LAT0 + plant.x[0] / EARTH_R * R2DEG;
-      sil::gps_fix.lng = LON0 + plant.x[1] / (EARTH_R * cos(LAT0 / R2DEG)) * R2DEG;
-      sil::gps_fix.alt = plant.P.site_msl + plant.alt();
+      double C[3][3], v[3];
+      plant.dcm(C);
+      for (int i = 0; i < 3; i++) v[i] = C[i][0]*plant.x[3] + C[i][1]*plant.x[4] + C[i][2]*plant.x[5];
+      sil::gps_epoch(t,
+        LAT0 + plant.x[0] / EARTH_R * R2DEG,
+        LON0 + plant.x[1] / (EARTH_R * cos(LAT0 / R2DEG)) * R2DEG,
+        plant.P.site_msl + plant.alt(), v[0], v[1], v[2]);
     }
     if (t >= next_rec) { next_rec += REC_DT; record(t); }
 
@@ -241,7 +251,7 @@ int main(int argc, char **argv) {
   fprintf(truth,
     "t,mode,alt,V,qbar,alpha,beta,roll,pitch,yaw,p,q,r,"
     "meas_roll,meas_pitch,meas_yaw,cmd_roll,cmd_pitch,cmd_yaw,"
-    "fc1,fc2,fc3,fc4,fa1,fa2,fa3,fa4,north,east,chute\n");
+    "fc1,fc2,fc3,fc4,fa1,fa2,fa3,fa4,north,east,chute,gps_alt,v2_agl,v2_h_est\n");
 
   plant.P.tau = O.tau;
   plant.P.rate_max = O.rate;
@@ -250,6 +260,7 @@ int main(int argc, char **argv) {
   if (O.flip >= 0 && O.flip < 4) plant.P.dir[O.flip] = -plant.P.dir[O.flip];
   plant.init(O.alt, O.r0 / R2DEG, O.p0 / R2DEG, O.y0 / R2DEG);
   sil::imu_present = !O.imu_fail;
+  sil::gps_init();
 
   setup();
   t_release = sil::t_us * 1e-6 + O.release;

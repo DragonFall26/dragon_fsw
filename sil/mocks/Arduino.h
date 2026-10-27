@@ -29,11 +29,12 @@ class HardwareSerial {
 public:
   explicit HardwareSerial(int n) : num(n) {}
   void begin(unsigned long, uint32_t = SERIAL_8N1, int8_t = -1, int8_t = -1) {}
-  size_t setRxBufferSize(size_t n) { return n; }
-  int available() { return 0; }
-  int read() { return -1; }
-  size_t write(uint8_t) { return 1; }                      // STUB (H6): bytes to the gps are dropped
-  size_t write(const uint8_t *, size_t n) { return n; }
+  // Serial1 is wired to the gps mock; Serial (usb) has no input
+  size_t setRxBufferSize(size_t n) { if (num == 1) sil::gps_rx_cap(n); return n; }
+  int available() { return num == 1 ? sil::gps_rx_available() : 0; }
+  int read() { return num == 1 ? sil::gps_rx_read() : -1; }
+  size_t write(uint8_t b) { if (num == 1) sil::gps_tx(b); return 1; }
+  size_t write(const uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) write(p[i]); return n; }
   size_t printf(const char *fmt, ...);
   size_t print(const char *s);
   size_t println(const char *s);
