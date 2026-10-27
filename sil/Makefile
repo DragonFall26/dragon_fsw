@@ -1,0 +1,14 @@
+CXX      ?= g++
+CXXFLAGS ?= -std=c++17 -O2 -Wall -Wno-format -Wno-unused-variable
+INC      = -I. -Imocks -I..
+SRC      = main.cpp mocks.cpp plant.cpp ../control.cpp
+DEPS     = $(SRC) $(wildcard *.h mocks/*.h) ../flight_code.ino ../control.h
+
+build/sil: $(DEPS)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(INC) $(SRC) -o $@
+
+clean:
+	rm -rf build out
+
+.PHONY: clean
