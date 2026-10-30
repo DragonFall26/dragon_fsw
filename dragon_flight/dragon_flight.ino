@@ -89,6 +89,7 @@ const float    QUAT_NORM_TOL  = 0.05f;   // bno quaternion further than this fro
 const float Q_ENU_TO_NED[4]     = {0.0f, 0.70710678f, 0.70710678f, 0.0f};
 const float Q_BODY_TO_SENSOR[4] = {0.5f, -0.5f, -0.5f, -0.5f};
 const uint32_t WDT_MS         = 1000;    // loop() must check in this often or the chip resets
+const uint32_t WDT_GROUND_MS  = 3000;    // while bluetooth is on (ground only): a stalled bt write blocks up to 1 s
 
 // landing target. hardcoded default, "t here" on the ground overrides it
 // and the override survives reboots. "t clear" goes back to these.
@@ -102,14 +103,17 @@ const float  GO_TARGET_MAX_M = 2000.0f;   // go: guide refuses a target further 
 // so the control loop never waits on flash
 const uint32_t T_FLOG_MS     = 1000;
 const size_t   LOG_BYTES_MAX = 512 * 1024;   // cap for the 1 Hz lines only, flight data always gets written
-const size_t   RING_BYTES    = 96 * 1024;
+const size_t   RING_BYTES    = 96 * 1024;   // flight buffer, allocated once bluetooth is off
+const size_t   RING_GROUND_BYTES = 16 * 1024;   // while bluetooth is on: its stack mallocs every packet and asserts when it can't
+const size_t   RING_HEAP_SPARE   = 24 * 1024;   // always left free
 const uint32_t LOG_PRE_MS    = 5000;
 const uint32_t T_LOG_TAIL_MS = 30000;
 const int      LOG_FILES_MAX = 100;
 const size_t   CMD_LEN       = 32;
 const char    *BT_NAME       = "DRAGON";
 const int      BT_WRITE_TRIES  = 3;    // a full bluetooth queue blocks up to 1 s per try
-const uint32_t DUMP_BT_PACE_MS = 25;   // per 256 B dump chunk: ~10 KB/s, about the measured link speed
+const uint32_t BT_RETRY_MS     = 20;   // wait before retrying a refused write
+const uint32_t DUMP_BT_PACE_MS = 5;    // per 256 B dump chunk, so a dump can't flood bluetooth's heap
 
 // gps: u-blox M8, UBX NAV-PVT only (no NMEA)
 const uint32_t GPS_BAUD       = 38400;
@@ -213,6 +217,7 @@ float releaseAgl = RELEASE_AGL;   // ceiling: ram, back to RELEASE_AGL at power-
 void savePersist();   // used before its definition; pio doesn't auto-declare like the arduino ide
 void logNote(const char *fmt, ...);
 void btConsoleStop();
+void setWatchdog(uint32_t ms);
 
 double tgt_lat = TARGET_LAT, tgt_lon = TARGET_LON;
 bool   tgt_marked = false;
@@ -239,6 +244,7 @@ struct Console {
     for (int i = 0; i < BT_WRITE_TRIES; i++) {
       esp_task_wdt_reset();
       if (bt.write((const uint8_t *)s, n) == n) return;
+      delay(BT_RETRY_MS);   // 0 = no memory for the packet: let the queue drain
     }
   }
   void printf(const char *fmt, ...) {
@@ -855,14 +861,28 @@ static inline int16_t sat16(float v) {
 }
 static inline float d16(int16_t v, float s) { return v == INT16_MIN ? NAN : v * s; }
 
-void ringInit() {
+// (re)allocates the ram ring, keeping its records. false = kept the old one
+bool ringAlloc(size_t want) {
+  if (flightLog) return false;   // pending indexes would break
   size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-  size_t want = RING_BYTES;
-  if (big < want + 24 * 1024) want = big > 40 * 1024 ? big - 24 * 1024 : 0;
-  ringCap = want / sizeof(LogRec);
-  if (ringCap) ring = (LogRec *)malloc(ringCap * sizeof(LogRec));
-  if (!ring) ringCap = 0;
-  con.printf("log ram buffer %lu recs (%.0f s at 50 Hz)\n", (unsigned long)ringCap, ringCap * DT);
+  if (big < want + RING_HEAP_SPARE) want = big > 2 * RING_HEAP_SPARE ? big - RING_HEAP_SPARE : 0;
+  uint32_t cap = want / sizeof(LogRec);
+  if (cap <= ringCap) return false;
+  LogRec *n = (LogRec *)malloc(cap * sizeof(LogRec));
+  if (!n) return false;
+  for (uint32_t i = 0; i < ringCount; i++) n[i] = ring[(ringHead + ringCap - ringCount + i) % ringCap];   // oldest first
+  free(ring);
+  ring = n;
+  ringHead = ringCount % cap;
+  ringCap = cap;
+  con.printf("log ram buffer %lu recs (%.0f s at 50 Hz), heap free %lu\n",
+             (unsigned long)ringCap, ringCap * DT, (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+  return true;
+}
+
+// small while bluetooth runs (ground), full size otherwise: btConsoleStop grows it at ARMED
+void ringInit() {
+  ringAlloc((mode == BOOT || mode == STANDBY) ? RING_GROUND_BYTES : RING_BYTES);
 }
 
 void record(uint32_t now) {
@@ -1014,7 +1034,7 @@ void dumpLog(const char *arg) {
     if (!n) break;
     buf[n] = 0;
     con.out(buf, n);
-    if (btOn && bt.hasClient()) delay(DUMP_BT_PACE_MS);   // keep bluetooth's queue from filling
+    if (btOn && bt.hasClient()) delay(DUMP_BT_PACE_MS);
   }
   f.close();
   con.println("# end");
@@ -1297,7 +1317,8 @@ void readSerial() {
 // bluetooth only on the ground. off for good once ARMED: no radio in flight
 void btConsoleStart() {
   btOn = bt.begin(BT_NAME);
-  con.printf("bluetooth %s as %s\n", btOn ? "on" : "FAIL", BT_NAME);
+  con.printf("bluetooth %s as %s, heap free %lu\n", btOn ? "on" : "FAIL", BT_NAME,
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 }
 
 void btConsoleStop() {
@@ -1305,7 +1326,9 @@ void btConsoleStop() {
   esp_task_wdt_reset();
   btOn = false;
   bt.end();
+  setWatchdog(WDT_MS);   // flight: back to the short watchdog
   con.println("bluetooth off");
+  if (!ringAlloc(RING_BYTES)) con.println("log ram buffer: could not grow, kept the ground one");
 }
 
 // ---------------- setup ----------------
@@ -1328,16 +1351,22 @@ void recoverFromReset(uint32_t now) {
   }
 }
 
-void setupWatchdog() {
+// sets or updates the timeout
+void setWatchdog(uint32_t ms) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   esp_task_wdt_config_t cfg = {};
-  cfg.timeout_ms = WDT_MS;
+  cfg.timeout_ms = ms;
   cfg.idle_core_mask = 0;
   cfg.trigger_panic = true;
   if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
 #else
-  esp_task_wdt_init((WDT_MS + 999) / 1000, true);
+  esp_task_wdt_init((ms + 999) / 1000, true);
 #endif
+}
+
+// longer on the ground while bluetooth is on, WDT_MS from ARMED on (btConsoleStop)
+void setupWatchdog() {
+  setWatchdog(btOn ? WDT_GROUND_MS : WDT_MS);
   esp_task_wdt_add(NULL);
 }
 
