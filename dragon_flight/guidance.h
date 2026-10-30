@@ -12,7 +12,7 @@ struct GuidanceIn {
   float h_chute;               // m AGL where the chute opens and guidance ends
   float wind_n, wind_e;        // m/s, ignored unless wind_valid
   bool  wind_valid;
-  bool  canopy_offset;         // aim upwind by the drift expected under canopy
+  bool  canopy_offset;         // parachute wind offset: aim upwind by the drift expected under the parachute
 };
 
 struct GuidanceOut {

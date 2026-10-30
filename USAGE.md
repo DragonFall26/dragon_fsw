@@ -71,6 +71,16 @@ The board shows up as `DRAGON` from power-on until it arms. Range is about 10–
 
 Same commands and output as USB. After a disconnect, wait a few seconds before reconnecting ("device busy" otherwise).
 
+### Web dashboard (Linux)
+
+A browser page with live attitude and GPS, the GO / NO-GO banner, fin mode, parachute wind offset, target and IMU calibration buttons, and a console.
+
+1. Bluetooth on and `DRAGON` trusted (steps 1–2 above).
+2. `python3 webui/bridge.py` from the repo root, then open http://localhost:8765.
+3. Ctrl+C stops it. The bridge holds the board's one Bluetooth connection, so `bt_term.py` can't connect while it runs. It reconnects by itself if the link drops.
+
+The page only answers on the laptop itself. Erase and clear buttons need a second click.
+
 ### IMU calibration (for `guide`)
 
 Do this with the node fully assembled, away from steel. Redo it if anything near the board is moved.
@@ -113,6 +123,7 @@ Type the command and press Enter. They work only in boot, standby and landed.
 | `f centered` / `f stabilize` / `f guide` | Set the fin mode for the fall. Back to `centered` at every power-on |
 | `m` | IMU calibration status |
 | `m save` / `m clear` | Save IMU calibration (all four must read 3) / forget it |
+| `drift on` / `drift off` | Parachute wind offset for `guide`: aim upwind by the drift expected under the parachute. Off at every power-on |
 | `go` | Launch check: `GO`, or `NO-GO:` and the reasons. Also prints the target's distance and bearing from here; with `guide`, a target over 2 km away is NO-GO |
 | `l` | List log files and flash use |
 | `d` | Print the newest log |
@@ -137,7 +148,7 @@ Each power-on starts a new file: `/log000.csv`, `/log001.csv`, ... After a fligh
    ```
 4. In MATLAB: `T = readtable('flight.csv');`
 
-Lines starting with `#` record the landing target and every ground change (`# fin_mode`, `# target`, `# go`, `# mag_cal`) when it happened. Keep logs out of git: they hold the location.
+Lines starting with `#` record the landing target and every ground change (`# fin_mode`, `# target`, `# go`, `# mag_cal`, `# parachute_wind_offset`) when it happened. Keep logs out of git: they hold the location.
 
 Column meanings are in `README.md`, section "Log".
 

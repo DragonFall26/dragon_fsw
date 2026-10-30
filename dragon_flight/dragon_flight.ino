@@ -698,15 +698,15 @@ void printFinMode() {
     con.printf(" (flies as stabilize now:%s%s%s%s%s)", st.valid ? "" : " imu invalid",
                   magCalLoaded ? "" : " mag cal not loaded", tgt_marked ? "" : " target not marked",
                   gpsFix ? "" : " no 3d fix", velGood ? "" : " gps velocity bad");
-  con.printf(", canopy offset %s\n", canopyOffset ? "on" : "off");
+  con.printf(", parachute wind offset %s\n", canopyOffset ? "on" : "off");
 }
 
 void setCanopyOffset(const char *a) {
   if (!strcmp(a, "on")) canopyOffset = true;
   else if (!strcmp(a, "off")) canopyOffset = false;
   else { con.println("ERR drift | drift on | drift off"); return; }
-  con.printf("canopy offset %s\n", canopyOffset ? "on" : "off");
-  logNote("# canopy_offset,%s,%lu", canopyOffset ? "on" : "off", (unsigned long)millis());
+  con.printf("parachute wind offset %s\n", canopyOffset ? "on" : "off");
+  logNote("# parachute_wind_offset,%s,%lu", canopyOffset ? "on" : "off", (unsigned long)millis());
 }
 
 void setFinMode(const char *a) {
@@ -794,7 +794,7 @@ void goCheck() {
   if (n) why[n - 1] = 0;   // trailing comma
   bool go = !n;
   con.printf("%s%s\n", go ? "GO" : "NO-GO:", why);
-  con.printf("  fins %s, canopy offset %s, target %s, bluetooth turns off at arm\n",
+  con.printf("  fins %s, parachute wind offset %s, target %s, bluetooth turns off at arm\n",
              FIN_MODE_NAME[finMode], canopyOffset ? "on" : "off", tgt_marked ? "marked" : "hardcoded");
   if (isfinite(dist)) con.printf("  target %.0f m away, bearing %.0f deg%s\n", dist, brg,
                                  dist > GO_TARGET_MAX_M ? "  CHECK: from another site?" : "");
@@ -1207,7 +1207,7 @@ void help() {
                  "m save   save calibration (all four must read 3), loaded at every boot\n"
                  "m clear  forget saved calibration\n"
                  "go       launch check: hold unless it says GO\n"
-                 "drift on | drift off   guide aims upwind for drift under canopy (off every power-on)\n"
+                 "drift on | drift off   parachute wind offset: guide aims upwind for drift under the parachute (off every power-on)\n"
                  "g        gps and ground reference status\n"
                  "l        list logs\n"
                  "d [n]    dump newest log, or log n\n"
