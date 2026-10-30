@@ -1,4 +1,0 @@
-[
-  ["F-1", "Anomaly, open",
-   "The previous run, TC-20261013-1707, returned all-zero IMU data for all 3000 samples. The BNO055 had passed its ID and self-test checks seconds earlier, but its status read 0 (idle), and each read took about 9.5 ms instead of about 5.5 ms. That run also switched the sensor to its external crystal; this run does not, to match dragon_flight.ino. An A/B check afterwards (10 sensor restarts with the crystal switch, 10 without) reached fusion mode 20 of 20 times, so the switch is not confirmed as the cause. Suspect intermittent wiring or power at the sensor. This run logged fusion mode at init, stream start and stream end, and was clean. The flight code would not detect this failure (IMU-11)."]
-]

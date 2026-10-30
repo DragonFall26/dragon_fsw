@@ -5,5 +5,7 @@
 .vscode/ipch
 __pycache__/
 .scratch/
-# raw campaign logs hold the test location, keep them local
-test_campaign/results/*/raw.log
+# campaign results stay local (raw logs hold the test location)
+test_campaign/results/
+# agent working docs, local only
+docs/agents/
