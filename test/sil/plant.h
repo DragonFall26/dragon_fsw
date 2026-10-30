@@ -13,7 +13,7 @@ struct PlantParams {
   double site_msl = 0.0;          // ground elevation, m
   double D        = 0.115;
   double Lb       = 0.785;
-  double l_pitch  = 0.30;         // same guesses as calc_k.py
+  double l_pitch  = 0.30;         // same guesses as dragon_flight/calc_k.py
   double l_yaw    = 0.30;
   double l_roll   = 0.1245;
   double dCl      = 0.0003 * 57.2957795;   // m^2/rad per fin, eq 13 slope

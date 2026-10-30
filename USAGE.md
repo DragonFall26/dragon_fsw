@@ -31,7 +31,7 @@ The board holds one sketch at a time. Flashing one replaces the other.
 
 Run these from the repo root. Add `-t monitor` to open the serial monitor after flashing. With more than one board plugged in, add `--upload-port /dev/ttyUSB0`.
 
-Flashing does not erase the flight logs. Only `x`, or `pio run -t erase`, does that.
+Flashing does not erase the flight logs. Only `x`, or `pio run -t erase`, does that. Exception: the first flash after the 2026-10-29 partition change reformats the log storage, so pull old logs first.
 
 ## Talk to it
 
@@ -66,7 +66,7 @@ The board shows up as `DRAGON` from power-on until it arms. Range is about 10–
 - Linux (tested 2026-10-29, no pairing or sudo needed):
   1. Bluetooth on: `rfkill unblock bluetooth` and `bluetoothctl power on`.
   2. First time only: `bluetoothctl --timeout 15 scan on`, note the address next to `DRAGON`, then `bluetoothctl trust <MAC>`.
-  3. `python3 tools/bt_term.py <MAC>`. Status lines are hidden; add `--csv` to see them. Ctrl+C quits.
+  3. `python3 bt_term.py <MAC>` from the repo root. Status lines are hidden; add `--csv` to see them. Ctrl+C quits.
 - Windows: pair; it appears as a COM port.
 
 Same commands and output as USB. After a disconnect, wait a few seconds before reconnecting ("device busy" otherwise).
@@ -199,7 +199,7 @@ Settings at the top of `demo_target/demo_target.ino`:
 Builds every sketch, flashes the campaign sketch, records about 2.5 minutes of IMU and GPS data, then scores it:
 
 ```bash
-cd test_campaign
+cd test/hil/test_campaign
 pip install -r requirements.txt     # once
 python run_campaign.py --port /dev/ttyUSB0
 python report.py results/<id>       # writes report.pdf

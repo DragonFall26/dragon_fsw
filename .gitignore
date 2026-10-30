@@ -6,6 +6,6 @@
 __pycache__/
 .scratch/
 # campaign results stay local (raw logs hold the test location)
-test_campaign/results/
+test/hil/test_campaign/results/
 # agent working docs, local only
 docs/agents/

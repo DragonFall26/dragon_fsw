@@ -1,5 +1,5 @@
 // unit test for guidance.cpp, runs on the laptop:
-//   g++ -std=c++17 -Wall -I. test/guidance_test.cpp guidance.cpp -o /tmp/gt && /tmp/gt
+//   g++ -std=c++17 -Wall -Idragon_flight test/unit/guidance_test.cpp dragon_flight/guidance.cpp -o /tmp/gt && /tmp/gt
 #include "guidance.h"
 #include <cmath>
 #include <cstdio>

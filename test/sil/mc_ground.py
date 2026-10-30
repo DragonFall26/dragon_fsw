@@ -1,5 +1,5 @@
 """Monte Carlo of V2's ground reference error: vehicle on the ground, many GPS noise seeds.
-usage: python3 mc_ground.py [N]   (run from sil/, after make)"""
+usage: python3 mc_ground.py [N]   (run from test/sil/, after make)"""
 
 import os
 import re

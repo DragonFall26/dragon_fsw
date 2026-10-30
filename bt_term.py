@@ -1,5 +1,5 @@
 # bluetooth terminal for the flight sketch (DRAGON). linux, no sudo, no pairing.
-# usage: python3 tools/bt_term.py [MAC] [--csv]
+# usage: python3 bt_term.py [MAC] [--csv]
 #   type commands, Enter. Ctrl+C to quit.
 #   without --csv the 5 Hz status lines are hidden so replies are readable.
 #   MAC: the board's bluetooth address (bluetoothctl scan on, look for DRAGON).

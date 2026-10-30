@@ -6,7 +6,7 @@
 import argparse, datetime, json, os, pathlib, subprocess, sys, time
 import serial
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 PIO = os.path.expanduser("~/.platformio/penv/bin/pio")
 ENVS = ["flight", "bench", "campaign"]
 BAUD = 115200
@@ -25,7 +25,7 @@ def main():
 
     now = datetime.datetime.now()
     cid = "TC-" + now.strftime("%Y%m%d-%H%M")
-    out = ROOT / "test_campaign" / "results" / cid
+    out = ROOT / "test" / "hil" / "test_campaign" / "results" / cid
     out.mkdir(parents=True, exist_ok=True)
 
     info = {"id": cid, "start": now.isoformat(timespec="seconds"), "port": a.port}

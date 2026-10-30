@@ -2,7 +2,7 @@
 // flies it through the 6-DOF plant. flight files are not modified.
 
 #include "Arduino.h"
-#include "../dragon_flight.ino"
+#include "../../dragon_flight/dragon_flight.ino"
 
 #include "plant.h"
 #include "gps_mock.h"

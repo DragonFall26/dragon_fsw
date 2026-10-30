@@ -14,12 +14,17 @@ DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), hung fr
 
 | Path | What | PlatformIO env |
 |---|---|---|
-| `dragon_flight.ino` | Hardware layer: sensors, servos, mixer, mode state machine, cutdowns, logging | `flight` |
-| `control.h` / `control.cpp` | Interface / controller (LQR, placeholder gains) | `flight` |
-| `guidance.h` / `guidance.cpp` | Guidance: nose direction toward the target. Pure functions. Test: `test/guidance_test.cpp` | `flight` |
-| `calc_k.py` | Computes `K` for `control.cpp` | — |
-| `imu_servo_test/` | Bench sketch, fins follow the IMU | `bench` (default) |
-| `test_campaign/` | 2026-10-13 sensor campaign. Uses NMEA + TinyGPS++, unlike the flight sketch | `campaign` |
+| `dragon_flight/dragon_flight.ino` | Hardware layer: sensors, servos, mixer, mode state machine, cutdowns, logging | `flight` |
+| `dragon_flight/control.h` / `control.cpp` | Interface / controller (LQR, placeholder gains) | `flight` |
+| `dragon_flight/guidance.h` / `guidance.cpp` | Guidance: nose direction toward the target. Pure functions | `flight` |
+| `dragon_flight/partitions.csv` | Flash layout, used by PlatformIO and the Arduino IDE | — |
+| `dragon_flight/calc_k.py` | Computes `K` for `control.cpp` | — |
+| `test/unit/` | Laptop unit tests (`guidance_test.cpp`) | — |
+| `test/sil/` | Software-in-the-loop: compiles the flight sketch against mocks and a 6-DOF plant (`make`) | — |
+| `test/hil/imu_servo_test/` | Bench sketch, fins follow the IMU | `bench` (default) |
+| `test/hil/test_campaign/` | 2026-10-13 sensor campaign. Uses NMEA + TinyGPS++, unlike the flight sketch. `results/` is gitignored | `campaign` |
+| `docs/` | Node parameters, SIL and FRR requirements, figures, diagrams. `docs/agents/` is gitignored | — |
+| `bt_term.py` | Bluetooth terminal for the flight sketch | — |
 | `pio/*.cpp` | Wrappers that `#include` the sketches | — |
 | `.vscode/The_Code.py` | HrishikeshaRout-dev's sim. Standalone; its vehicle numbers don't match DRAGON (notes B28) | — |
 

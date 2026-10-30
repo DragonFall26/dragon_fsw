@@ -4,17 +4,20 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 ## Files
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
-| `dragon_flight.ino` | Hardware layer: IMU, GPS, servos, fin mixer, mode state machine, logging |
-| `control.h` | Interface between the hardware and control layers |
-| `control.cpp` | LQR controller (placeholder gains) |
-| `guidance.h`, `guidance.cpp` | Guidance: where the nose should point to reach the target |
-| `test/guidance_test.cpp` | Unit test for guidance, runs on a laptop |
-| `partitions.csv` | Flash layout: 1.5 MB app, 2.375 MB logs, no OTA slot |
-| `calc_k.py` | Computes the LQR gain `K` on a laptop |
-| `imu_servo_test/` | Bench sketch: tip the IMU and the fins follow |
-| `test_campaign/` | Sensor test campaign from 2026-10-13: firmware, scripts, reports |
+| `dragon_flight/` | **The flight sketch**, everything the flight build needs |
+| `dragon_flight/dragon_flight.ino` | Hardware layer: IMU, GPS, servos, fin mixer, mode state machine, logging |
+| `dragon_flight/control.h`, `control.cpp` | Interface between the hardware and control layers / LQR controller (placeholder gains) |
+| `dragon_flight/guidance.h`, `guidance.cpp` | Guidance: where the nose should point to reach the target |
+| `dragon_flight/partitions.csv` | Flash layout: 1.5 MB app, 2.375 MB logs, no OTA slot |
+| `dragon_flight/calc_k.py` | Computes the LQR gain `K` on a laptop |
+| `test/unit/` | Laptop unit tests (guidance) |
+| `test/sil/` | Software-in-the-loop: the flight code against a simulated fall |
+| `test/hil/imu_servo_test/` | Bench sketch: tip the IMU and the fins follow |
+| `test/hil/test_campaign/` | Sensor test campaign from 2026-10-13: firmware, scripts. Results stay local |
+| `docs/` | Node parameters, SIL and FRR requirements, figures, diagrams |
+| `bt_term.py` | Bluetooth terminal for the flight sketch (Linux) |
 | `platformio.ini`, `pio/` | PlatformIO build setup. `pio/*.cpp` pull in the sketches, since PlatformIO can't build an `.ino` in a subfolder |
 | `.vscode/The_Code.py` | HrishikeshaRout-dev's 6-DOF Python sim (standalone study) |
 | `DRAGON_notes.md` | Every decision, bug and test result so far |
@@ -28,15 +31,15 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 ## Run
 
-**Gains:** `python3 calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `control.cpp`.
+**Gains:** `python3 dragon_flight/calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `dragon_flight/control.cpp`.
 
 **Building (PlatformIO):** each build target is an env in `platformio.ini`.
 
 | Env | Builds | Drives cutdowns? |
 |---|---|---|
-| `bench` (default) | `imu_servo_test/`: tip the IMU, fins follow | No |
-| `flight` | `dragon_flight.ino` + `control.cpp` + `guidance.cpp` | **Yes** |
-| `campaign` | `test_campaign/campaign.ino`: IMU and GPS tests | No, holds them LOW |
+| `bench` (default) | `test/hil/imu_servo_test/`: tip the IMU, fins follow | No |
+| `flight` | `dragon_flight/`: `dragon_flight.ino` + `control.cpp` + `guidance.cpp` | **Yes** |
+| `campaign` | `test/hil/test_campaign/campaign.ino`: IMU and GPS tests | No, holds them LOW |
 
 ```
 pio run -e flight              # build only
@@ -46,9 +49,11 @@ pio device monitor             # serial console, 115200 baud
 
 A bare `pio run` or the VS Code upload button uses `bench`, so flashing the flight code always takes `-e flight`. Close the serial monitor before flashing. The first flash after the 2026-10-29 partition change reformats the log filesystem: pull old logs first.
 
-**Guidance unit test:** `g++ -std=c++17 -Wall -I. test/guidance_test.cpp guidance.cpp -o /tmp/gt && /tmp/gt`
+**Guidance unit test:** `g++ -std=c++17 -Wall -Idragon_flight test/unit/guidance_test.cpp dragon_flight/guidance.cpp -o /tmp/gt && /tmp/gt`
 
-**Flight code without PlatformIO:** Arduino IDE, board **ESP32 Dev Module**, with a partition scheme of at least 1.5 MB app (Bluetooth makes the sketch ~1.2 MB). Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo. The sketch folder must be named `dragon_flight/` and hold `control.*` and `guidance.*` too.
+**SIL:** `cd test/sil && make && ./build/sil` (scenarios: `./run.sh`).
+
+**Flight code without PlatformIO:** Arduino IDE, board **ESP32 Dev Module**: open `dragon_flight/dragon_flight.ino`. The IDE uses `dragon_flight/partitions.csv` from the sketch folder (the sketch is ~1.2 MB with Bluetooth, too big for the default layout). Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo.
 
 **GPS:** u-blox at 38400 baud. Ours is sold as a NEO-M8N but is an M10 (SPG 5.10), which accepts the M8 config messages. At boot the sketch sets it to GPS + Galileo + GLONASS + SBAS, UBX NAV-PVT only at 10 Hz, and saves that to the module. This restarts the satellite search, so expect a fresh fix to take a minute or more. The ground reference needs 2 minutes of unbroken good fix, then a 60 s average while sitting still in standby. Check progress with `g`.
 

@@ -18,7 +18,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,
                                 Spacer, Table, TableStyle)
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 # ---------------- thresholds ----------------
 IMU_RATE_HZ      = 50
@@ -506,8 +506,8 @@ def build_pdf(run, r, R, figs, d):
         ["Test conductor", "Claude Code (automated run); hardware set up by the DRAGON team"],
         ["Software under test", f"dragon_fsw @ {run['git_head']} plus uncommitted changes: "
                                 + ", ".join(dirty)],
-        ["Campaign firmware", "test_campaign/campaign.ino (env: campaign)"],
-        ["Raw data", f"test_campaign/results/{cid}/"],
+        ["Campaign firmware", "test/hil/test_campaign/campaign.ino (env: campaign)"],
+        ["Raw data", f"test/hil/test_campaign/results/{cid}/"],
     ]))
     story.append(Spacer(1, 14))
 
@@ -678,9 +678,9 @@ def build_pdf(run, r, R, figs, d):
     code = S("code", fontName=FM, fontSize=8, leading=10, backColor=colors.HexColor("#f2f4f7"),
              borderPadding=5)
     story.append(Paragraph(
-        "pip install -r test_campaign/requirements.txt<br/>"
-        "python test_campaign/run_campaign.py --port /dev/ttyUSB0<br/>"
-        "python test_campaign/report.py test_campaign/results/&lt;id&gt;", code))
+        "pip install -r test/hil/test_campaign/requirements.txt<br/>"
+        "python test/hil/test_campaign/run_campaign.py --port /dev/ttyUSB0<br/>"
+        "python test/hil/test_campaign/report.py test/hil/test_campaign/results/&lt;id&gt;", code))
     story.append(Spacer(1, 6))
     story.append(Paragraph(
         "The campaign leaves campaign firmware on the board. Restore the bench sketch with "
@@ -704,7 +704,7 @@ def main():
     d = pathlib.Path(sys.argv[1]).resolve()
     run, meta, imu, nmea = parse(d)
     r = analyse(run, meta, imu, nmea)
-    R = requirements(run, r, (ROOT / "dragon_flight.ino").read_text())
+    R = requirements(run, r, (ROOT / "dragon_flight" / "dragon_flight.ino").read_text())
     (d / "results.json").write_text(json.dumps(R, indent=2, ensure_ascii=False))
     figs = plots(r, d)
     pdf = build_pdf(run, r, R, figs, d)

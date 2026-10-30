@@ -5,7 +5,7 @@
 // hardware provides the state, control returns fin commands in body axes.
 // hardware owns the mixer, servo direction, pin map, limits, imu mounting.
 //
-// frames: body x = nose, y and z across (same as sil/plant.h). world = NED.
+// frames: body x = nose, y and z across (same as test/sil/plant.h). world = NED.
 // nose-down is the normal flight attitude: body x along NED +z.
 
 struct VehicleState {
