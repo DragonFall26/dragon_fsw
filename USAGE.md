@@ -47,12 +47,34 @@ Opening the monitor usually resets the board.
 ### Turn it on
 
 1. Power on **at the launch site**, on the ground. It starts in STANDBY with fins centered.
-2. Wait about 3 minutes while it measures the ground altitude from GPS.
-3. Open the monitor and type `g`, then Enter:
+2. Connect over Bluetooth (below) or USB. Bluetooth is the only way once the batteries are in.
+3. Wait about 3 minutes while it measures the ground altitude from GPS. Type `g`, then Enter:
    - `arm ready, arms above 20 m agl`: ready.
    - `arm NO, no ground reference yet`: keep waiting.
    - `arm NO, imu failed`: will not arm or cut. Fix the IMU.
-4. Unplug USB and launch. Do not power-cycle it; that restarts the 3-minute wait.
+4. Set up the fall. Every power-on starts with fins `centered`:
+   - `f stabilize` or `f guide` if this drop flies the fins.
+   - For `guide`: `t here` at the target (or before walking away from it) and saved IMU calibration (`m`).
+5. Type `go`. One person reads the answer aloud. **Hold the launch unless it says `GO`.**
+6. Launch. Bluetooth turns off for good when it arms. Do not power-cycle it; that restarts the 3-minute wait and resets the fin mode.
+
+### Bluetooth
+
+The board shows up as `DRAGON` from power-on until it arms. Range is about 10–30 m.
+
+- Android: pair, then any Bluetooth serial terminal app.
+- Linux: pair with `bluetoothctl`, then `sudo rfcomm bind 0 <MAC>` and `pio device monitor -p /dev/rfcomm0`.
+- Windows: pair; it appears as a COM port.
+
+Same commands and output as USB. After a disconnect, wait a few seconds before reconnecting ("device busy" otherwise).
+
+### IMU calibration (for `guide`)
+
+Do this with the node fully assembled, away from steel. Redo it if anything near the board is moved.
+
+1. `m` shows `cal sys gyro accel mag`, each 0–3.
+2. Move the node in a slow figure 8 until mag reads 3. Then hold it still in about 6 different orientations, a few seconds each, until accel reads 3.
+3. `m save` when all four read 3. It's loaded at every boot from then on. `m clear` forgets it.
 
 There is no arm command. Everything after power-on is automatic:
 
@@ -83,6 +105,11 @@ Type the command and press Enter. They work only in boot, standby and landed.
 | `t` | Show landing target |
 | `t here` | Set landing target to current GPS fix |
 | `t clear` | Back to the hardcoded target |
+| `f` | Show the fin mode, and why `guide` would fly as `stabilize` |
+| `f centered` / `f stabilize` / `f guide` | Set the fin mode for the fall. Back to `centered` at every power-on |
+| `m` | IMU calibration status |
+| `m save` / `m clear` | Save IMU calibration (all four must read 3) / forget it |
+| `go` | Launch check: `GO`, or `NO-GO:` and the reasons |
 | `l` | List log files and flash use |
 | `d` | Print the newest log |
 | `d 3` | Print `/log003.csv` |
@@ -100,11 +127,13 @@ Each power-on starts a new file: `/log000.csv`, `/log001.csv`, ... After a fligh
 2. Type `l`, find the log number, then `d <n>`. Wait for `# end`, then Ctrl+C.
 3. Cut the log out of the capture:
    ```bash
-   sed -n '/^# target,/,/^# end/p' platformio-device-monitor-*.log | grep -v '^# end' > flight.csv
+   sed -n '/^# target,/,/^# end/p' platformio-device-monitor-*.log > capture.txt
+   grep -v '^#' capture.txt > flight.csv     # data, column names on the first line
+   grep '^#' capture.txt > notes.txt         # target, fin mode, go checks, calibration
    ```
-4. In MATLAB: `T = readtable('flight.csv', 'NumHeaderLines', 1);`
+4. In MATLAB: `T = readtable('flight.csv');`
 
-The first line of every log holds the landing target coordinates. Keep logs out of git.
+Lines starting with `#` record the landing target and every ground change (`# fin_mode`, `# target`, `# go`, `# mag_cal`) when it happened. Keep logs out of git: they hold the location.
 
 Column meanings are in `README.md`, section "Log".
 

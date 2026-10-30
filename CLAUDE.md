@@ -1,10 +1,10 @@
 # DRAGON flight software: working context
 
-Context for AI coding assistants working in `dragon_fsw`. Updated 2026-10-25.
+Context for AI coding assistants working in `dragon_fsw`. Updated 2026-10-29.
 
 ## 1. What this is
 
-DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), dropped from a tethered balloon at about 500 m. UT Austin senior design.
+DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), hung from a free balloon on a tether line, which is cut at about 500 m AGL. The balloon is not tied to the ground. UT Austin senior design.
 
 - **The paper is the authority** (`DRAGON_High_Altitude_Balloon_Payload_Drop.pdf`) unless the team has overridden it. Overrides so far: no barometer (altitude from GPS only); two nichrome cutdowns instead of black powder.
 - `README.md` explains how the flight code works: modes, chute safety layers, log format, build commands.
@@ -16,6 +16,7 @@ DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), dropped
 |---|---|---|
 | `dragon_flight.ino` | Hardware layer: sensors, servos, mixer, mode state machine, cutdowns, logging | `flight` |
 | `control.h` / `control.cpp` | Interface / controller (LQR, placeholder gains) | `flight` |
+| `guidance.h` / `guidance.cpp` | Guidance: nose direction toward the target. Pure functions. Test: `test/guidance_test.cpp` | `flight` |
 | `calc_k.py` | Computes `K` for `control.cpp` | — |
 | `imu_servo_test/` | Bench sketch, fins follow the IMU | `bench` (default) |
 | `test_campaign/` | 2026-10-13 sensor campaign. Uses NMEA + TinyGPS++, unlike the flight sketch | `campaign` |
@@ -27,7 +28,9 @@ Build: `pio run -e <env>`. Other branches (`sil`, `bench_test`) target the old s
 ## 3. Architecture rules
 
 - The hardware layer (`dragon_flight.ino`) and the control layer (`control.cpp`) meet only through `control.h`.
-- State goes in as **radians**; fin commands come back as **degrees**.
+- State goes in as **radians**; fin commands come back as **degrees**. Attitude is a quaternion body → NED, body x = nose; guidance's command is `nose_des`, a NED unit vector.
+- Guidance (`guidance.cpp`) follows the same rules as `controlUpdate()`: pure, fast, no hardware.
+- Fin mode (`centered / stabilize / guide`) and the canopy offset live in RAM and reset to safe at power-on. Bluetooth runs only on the ground and is off for good from ARMED.
 - `controlUpdate()` returns within 5 ms and never touches hardware: no `Serial`, `delay()` or pins.
 - The mixer lives in the hardware layer. The hardware layer clamps every command, NaN included, before and after the mixer.
 - `centerFins()` writes trim pulse widths directly, bypassing the mixer. It is the safe state.
@@ -56,7 +59,7 @@ Build: `pio run -e <env>`. Other branches (`sil`, `bench_test`) target the old s
 
 - **GPS sold as NEO-M8N is a u-blox M10** (fw `ROM SPG 5.10`). It accepts both `UBX-CFG-VALSET` and the M8 messages (`CFG-RATE`, `CFG-NAV5`, `CFG-MSG`), checked 2026-10-15. 38400 baud on UART1; the orange wire is GPS TX → GPIO32.
 - The flight sketch saves its GPS config to the module's flash at every power-on. Any other sketch then finds the module in that state (notes B6).
-- **BNO055 clone** needs solder jumpers for I2C, answers at **0x29**, runs at 100 kHz. Its Euler pitch spans ±180° and roll ±90°, so nose-down gimbal lock may be on roll (notes B13).
+- **BNO055 clone** needs solder jumpers for I2C, answers at **0x29**, runs at 100 kHz. Its +Z points out the nose, so nose-down Euler pitch sits at the ±180° wrap (tilt test 2026-10-29, notes B13). The flight code uses its quaternion (sensor → ENU), never Euler. Sensor X/Y vs the fins is unverified.
 - An idle BNO055 can return all zeros or repeat values; `readState()` treats both as invalid.
 - **GPIO14 (tether cutdown) may output PWM during boot**, before our code runs (notes B11). Not yet scoped.
 - `sv[i].attach(pin, 1000, 2000)` clamps pulses to 1000–2000 µs (notes B17).

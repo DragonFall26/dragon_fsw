@@ -14,6 +14,19 @@ Status: **Measured**, **Derived** (calculated from other values, show the math),
 
 Other mass values: paper 1.64 kg, `The_Code.py` 4.0 kg (notes B28). The SIL plant uses 2.20 kg since 2026-10-27.
 
+## Avionics mounting
+
+| Parameter | Value | Source | Status |
+|---|---|---|---|
+| Avionics board orientation | Faces the parachute | Team, 2026-10-29 | Measured |
+| BNO055 +Z axis | Out the nose (along the long axis) | Bench reading, 2026-10-29 | Measured |
+| BNO055 Euler angles with the node nose-down | roll ≈ 0°, pitch ≈ ±180° | Bench reading, 2026-10-29 | Measured |
+| BNO055 X/Y axes vs the fins | ? | Tip test toward fin 1, then fin 2 | Unknown. Needed before any flight with fins active |
+
+Bench reading with the node held nose-down (±4° by eye): accelerometer (0.46, −0.23, −9.87) m/s². Gravity is along −Z, so +Z points down, out the nose. Tilt from vertical: `atan(sqrt(0.46² + 0.23²) / 9.87) ≈ 3°`, which agrees with the ±4° estimate. The quaternion gives the same 3.0°.
+
+Nose-down puts Euler pitch at its ±180° wrap, so a small wobble reads as a ~355° jump (seen in the same test). Roll ±90°, the singular angle on this clone, happens with the node horizontal. See notes B13.
+
 ## Recovery
 
 | Parameter | Value | Source | Status |

@@ -1,8 +1,9 @@
 # DRAGON flight software: decisions, bugs and test status
 
-Last updated 2026-10-25. Covers every branch of `dragon_fsw` and the stashed master work.
+Last updated 2026-10-29. Covers every branch of `dragon_fsw` and the stashed master work.
 
 Status words used below:
+- **Decided, not in code**: agreed, not yet written.
 - **Done**: in the code and checked on hardware.
 - **In code, untested**: written and compiles, never run past standby.
 - **Open**: known problem, not fixed.
@@ -21,6 +22,7 @@ Status words used below:
 | `iccode-ours-2026-10-15` (local) | First attempt at the mission changes, built on the old `e2037e0` sketch | Superseded |
 | `sil` | Software-in-the-loop harness (`sil/plant.cpp`, mocks, `plot.py`) for the old master sketch | Not updated for iccode |
 | `bench_test` | `sil` plus a bench serial console for servos, IMU, GPS, pyros | Not updated for iccode |
+| Demo steer sketch (USAGE.md "Demo sketch", env `demo`) | Found running on the avionics board 2026-10-29. USAGE.md is from jkd2274; the sketch source and the `demo` env were never pushed | Overwritten by an IMU dump. Flash image (0x0–0x150000, with its NVS) saved by the user; restore with `esptool write_flash 0x0 <file>` |
 
 ---
 
@@ -41,6 +43,9 @@ Status words used below:
 | **LoRa dropped** (2026-10-13) | Team decision. Frees GPIO18/19 | Done |
 | GPS at 38400 baud, UART1: GPS TX (orange) → GPIO32, GPS RX (yellow) → GPIO33 | Found by test (see §3) | Done |
 | BNO055 at I2C 0x29, 100 kHz, SDA 21 / SCL 22 | This GY-BNO055 clone needs solder jumpers for I2C and answers at 0x29, not the default 0x28 | Done |
+| **Free balloon**, node hung on a tether line cut at 500 m AGL (2026-10-29) | Team. The balloon is not tied to the ground, so GPS velocity under it ≈ wind | Standing. CLAUDE.md said "tethered balloon" (correction C4) |
+| **BNO055 +Z points out the nose**; avionics board faces the parachute (2026-10-29) | Tilt test, see `docs/node_parameters.md` | Measured. Sensor X/Y vs the fins **unknown** |
+| FRAM for state that survives power-off | Would close R3 and the radio-restart gap (§2.10) | Deferred 2026-10-29 |
 
 ### 2.2 Software architecture
 
@@ -77,7 +82,7 @@ A standalone study, not connected to the flight code or `calc_k.py`.
 | Nonlinear 6-DOF plant with **quaternion** attitude, RK4 integration, crosswind | Quaternions have no gimbal lock. This is where the idea for §2.7's fix comes from | Framework sound |
 | Controller: LQR re-linearized every update with a short finite horizon, then a ±45° clamp and a 40°/s fin rate limit | Comments call it "LTV-MPC", but there is no optimizer or constraint solver | Study only |
 | State `[α, β, p, q, r]` | Different from `control.cpp`'s `[φ, θ, ψ, p, q, r]` | Results don't transfer directly |
-| Guidance: bank toward the origin, at most 3.5° | Gentle bank-to-turn steering | Study only |
+| Guidance: bank toward the origin, at most 3.5° | Gentle bank-to-turn steering | Study only. Not used: banking doesn't steer a nose-down symmetric body, and its Euler heading wraps nose-down (§2.10) |
 | GitHub version: plant at 20 µs (50 kHz), controller at 100 Hz with zero-order hold. The local `Code.py` copy steps both at 0.05 s | Timing update; physics unchanged between the two copies | Flight loop is 50 Hz; nothing on the vehicle samples at 50 kHz |
 
 ### 2.4 GPS
@@ -129,7 +134,7 @@ Full description in `README.md`, "Flight sequence".
 | **All-zero accel or 4 identical reads in a row → state invalid** (`cde6715`) | An idle or unplugged BNO055 can answer with zeros or repeat values. Seen once in testing (bug B4) | In code, untested on a real dropout |
 | `Wire.setTimeOut(10)` | A stuck IMU mustn't hold up the loop | In code |
 | No `setExtCrystalUse()` call | Was active in the one run where the IMU went silent. Not proven guilty (20/20 A/B restarts fine), but not needed | In code |
-| Euler angles still feed the controller | Not yet changed | **Open**: gimbal lock nose-down (bug B13) |
+| Euler angles still feed the controller | Not yet changed | **Superseded** 2026-10-29: quaternion replaces them (§2.10, bug B13) |
 
 ### 2.8 Logging
 
@@ -152,6 +157,54 @@ Full description in `README.md`, "Flight sequence".
 | **`bench` stays the default env** (2026-10-25) | A bare upload can't flash pyro-driving flight code by accident | Standing |
 | Test campaign as its own PlatformIO env (`campaign`); `gps_cfg.h` lives in `test_campaign/` | Same build system as flight code; only the campaign uses that GPS setup | Done. Campaign still uses NMEA + TinyGPS++; porting to NAV-PVT is a later job |
 | PlatformIO's Python environment rebuilt on Python 3.14 (2026-10-15) | The OS upgrade removed Python 3.12 and broke `pio` | Done. Old copy at `~/.platformio/penv.broken-py312` |
+| **Custom partition table** `partitions.csv` (2026-10-29): no OTA slot, app 1.5 MB, LittleFS 2.375 MB (was 1.25 / 1.375 MB) | We flash over USB, so the OTA slot was unused. Flight + Bluetooth is ~1.2 MB | In code. The first flash of a repo sketch reformats LittleFS: **dump logs first**. NVS offset unchanged, so the saved target survives |
+| Ground commands over **Bluetooth Classic serial** | USB can't be plugged in while the batteries are | In code, untested on hardware (§2.10) |
+| `run.sh` scenarios `cutdown_late` and `imu_fail` | Still use V1-era options: `--release 2` now drops the vehicle 2 s after boot, on the ground | Open (SIL). Same result before and after the 2026-10-29 changes |
+
+### 2.10 Guidance and the `control.h` contract (2026-10-29)
+
+Before this, the flight code had no guidance: the target was stored and logged, nothing steered toward it.
+
+**Architecture**
+
+| Decision | Why | Status |
+|---|---|---|
+| **Guidance outputs a desired nose direction; the inner loop (controls lead) tracks it** | DRAGON is a nose-down, symmetric body: it steers by tilting a few degrees off the airflow, not by banking. Attitude from the IMU is fast (100 Hz) and needs no wind; α/β would need air velocity, which nothing on the vehicle measures | Decided, not in code |
+| `control.h` is the only bridge to the controls lead. They choose their own tools and design | They're rewriting `control.cpp` | Standing |
+| **`VehicleState` carries a quaternion `q[4]` (body → NED); Euler fields removed** everywhere: state, log, serial, SIL | Tilt test: nose-down Euler pitch sits at the ±180° wrap and jumped ~355° on a few degrees of wobble (B13). The log gets the quaternion; MATLAB derives angles | Decided, not in code |
+| **Body frame: x = nose**. The hardware layer rotates sensor axes to body axes in `readState()` with one constant | Mounting is a hardware fact; a remount changes one constant, not the controller. Same frame as `sil/plant.h`. Board must not move after calibration | Decided, not in code. X/Y part of the constant unverified |
+| **Guidance command: `nose_des[3]`, unit vector in NED**; (0, 0, 1) = straight down | Says nothing about roll about the long axis, which a symmetric body doesn't need. No wrap or singularity | Decided, not in code |
+| **Guidance in its own pure-function file `guidance.cpp`** (position, velocity, target, wind in → `nose_des` out), same rules as `controlUpdate()` | Unit-testable on its own; the controls lead can build against it | In code. One-off SIL run (scratch harness, not committed) with guide forced on: nose tilted +1.65° east toward a target 150 m east, 0.0° north; centered: 0.0°. Signs correct end to end. Vehicle didn't move: B32 |
+| `test/guidance_test.cpp`: 19 checks (directions, clamp, deadband, predicted landing point, vel_d floor, canopy offset, below chute, NaN, lat/lon) | A sign error here would carry into the controller built on it | All pass. A planted east-sign error fails 6 of them |
+
+**Guidance law**
+
+| Decision | Why | Status |
+|---|---|---|
+| **Steer on the predicted landing point**, not the current position error: predict the chute-opening point at constant velocity, tilt = atan(miss / height to go), 5 m deadband, descent rate floored at 10 m/s | Accounts for drift already happening and the time left; doesn't overshoot. A weathervaning body falls along its nose, so tilt θ moves the landing point h·tanθ; descent rate cancels out of the tilt | In code, unit-tested. Gated by `velGood` too |
+| **Wind = mean horizontal GPS velocity over the last 20 s in ARMED** (200 fixes, before the first cut), frozen at release, valid with ≥ 100 fixes, in every log record (`wind_n, wind_e`), used as feedforward | Free balloon drifts with the wind. Caveats: swing (averaged out), balloon lag, shear between 500 m and the ground | In code, untested. The SIL balloon climbs straight up with no drift, so it can't check this yet. Log record now 66 B: 27 s at 50 Hz in the SIL, enough for 5 s pre + 20 s fall |
+| Outer loop closes on GPS position | Absorbs whatever the wind estimate gets wrong | Decided, not in code |
+| `GUIDE_TILT_MAX` = 5° to start | Small enough that a wrong heading or sign can't tumble the vehicle. Raise only after SIL shows the inner loop holds it | In code |
+| **Canopy-drift offset**: aim the chute-opening point upwind by wind × time under canopy (`CANOPY_VZ` 6 m/s, a guess between the 5.1 and 7.3 m/s estimates) | ~14–17 s under canopy from 100 m; at 5 m/s wind that's ~70–80 m of drift | In code, unit-tested. **`drift on`/`drift off`, off at every power-on** |
+| Log records `nose_n, nose_e` (guidance command) | Scoring the correction after a flight | In code. Record now 70 B: 25 s at 50 Hz in the SIL (exactly 5 s pre + 20 s cap); ~28 s on the board with 96 KB, still to check with Bluetooth |
+| North from the BNO055 magnetometer, calibrated on the assembled node, offsets saved and loaded at boot | The only heading source. Live calibration status drops back to 0 when still (tilt test), so gate on loaded offsets, not live status | Decided, not in code. Servo bench test pending (§6) |
+
+**Modes, settings and launch checks**
+
+| Decision | Why | Status |
+|---|---|---|
+| **Fin mode `centered / stabilize / guide`, default `centered`** (`f` command). Mode in effect in every log record (flags 64/128); each change as a `# fin_mode` line | Drop 1 flies centered (open decision 8). `stabilize` tests the inner loop without guidance. The log header is written at boot, before any command, so changes are logged as they happen. Target changes too (`# target`) | In code. SIL: 0 fin command through GUIDED when centered |
+| `guide` needs IMU valid, mag offsets loaded, **target marked**, GPS 3D fix. Otherwise it runs as `stabilize`; `f` prints what's missing | Default target 0, 0 is off West Africa | In code, untested. Mag offsets always "not loaded" until that's written, so `guide` can't run yet |
+| Settings in **RAM only**, safe defaults at every power-on | Saved settings would leak from one test into the next (like B6) | Decided, not in code |
+| **`go` command** prints GO or NO-GO with reasons (standby, IMU, GPS, ground reference, log; plus mag cal and target for `guide`), logged as `# go`. Launch checklist: operator reads it aloud, launch holds unless GO | The code can't stop a launch; people can. No LED, to avoid board changes | In code, untested on hardware. Steps in USAGE.md |
+| **Bluetooth off for good on entering ARMED**; `setup()` starts it only if the mode after reset recovery is BOOT or STANDBY | Removes loop jitter, current spikes and GPS desense in flight; out of range anyway. A full power loss clears `Persist`, so Bluetooth would restart then (needs FRAM) | In code. SIL: on in standby, off at arming. Bench: on in standby. Turn-off at ARMED and the reset path not seen on hardware |
+| All console output through `con` (USB + Bluetooth when a client is connected) | Same commands either way. Bluetooth `write()` blocks up to 1 s when its 32-packet queue is full, so `con` sends whole strings and the log dump sends 256-byte chunks, never single bytes | Bench: works, 30 KB dump in 2.7 s without a reset |
+| IMU calibration saved in its own NVS namespace (`bnocal`), loaded at boot; `m`, `m save`, `m clear` | `t clear` wipes the `dragon` namespace. The library only hands over offsets when sys, gyro, accel and mag all read 3 | In code, untested on hardware |
+| Flight + Bluetooth = 1.20 MB, 76% of the 1.5 MB app slot | Would have been 92% of the old 1.25 MB slot | Built. Heap with Bluetooth and the 96 KB log ring not yet checked on the board |
+
+**Build order** (branch `merge-into-master`): notes → `control.h` + placeholder `control.cpp` + SIL compile fix → `readState()` rotation and quaternion log → fin mode → Bluetooth, mag offsets, `go` → wind estimate → `guidance.cpp` + unit test. All written 2026-10-29. SIL tests and the SIL mount default (+Z nose) wait.
+
+**For the SIL, when it's picked up:** a way to set fin mode, target and calibration from the command line (guide can't run in the SIL as committed); balloon drift with the wind during ascent (the wind estimate reads 0 today); side force in the plant (B32); a reset-in-flight scenario (Bluetooth must stay off); the V1-era `run.sh` options.
 
 ---
 
@@ -186,6 +239,8 @@ Full description in `README.md`, "Flight sequence".
 | Legacy-message test | 10-15 | M10 ACKs M8-style CFG-MSG and CFG-RATE (correction C1) |
 | 10 Hz with ic-make's GNSS config | 10-15 | 10.00 Hz steady, 12 sats |
 | Smoke test of `cde6715` | 10-15 | One clean boot, 12/12 GPS config ACKed, standby, 45 s with no resets |
+| Bluetooth bench check, flight sketch (2026-10-29 build) | 10-29 | Boots to standby, `bluetooth on as DRAGON`. Laptop RFCOMM connect in 1.3 s, no pairing. `l`, `f`, `m`, `go`, `f guide` all answered over Bluetooth; 5 Hz stream intact; `d 3` dumped 30 KB in 2.7 s with no watchdog reset. `go` NO-GO reasons correct. Reconnecting straight after a disconnect fails for a few seconds ("device busy"). LittleFS reformatted to 2,490,368 B. **Log RAM buffer 1228 records = 25 s** (heap-limited), exactly 5 s pre + 20 s cap. Not yet: GPS and loop timing with Bluetooth on vs off |
+| IMU tilt test, node nose-down (read-only dump sketch) | 10-29 | Accel (0.46, −0.23, −9.87): +Z out the nose, 3° off vertical. Quaternion tilt matched accel tilt within ~1° at every rest point (3.0/3.1°, 34.4/34.4°, 36.7/36.3°). Euler pitch wrapped ±180° during a spin (B13). Mag calibration 0 nearly throughout. 3 all-zero samples in the first 0.3 s after boot. Both tips were in one plane, so only one tilt axis was exercised |
 
 The campaign's two fails are addressed in the current code, but not re-tested: MIS-01 by the altitude/drop triggers, IMU-11 by the zero/frozen check.
 
@@ -207,7 +262,7 @@ The campaign's two fails are addressed in the current code, but not re-tested: M
 | B10 | **No reboot recovery** in `a6e7d99`: a reset mid-fall restarted in STANDBY and never fired the chute | Comparing `a6e7d99` with `e2037e0` | Fixed in `cde6715`. Untested |
 | B11 | **GPIO14 is reported to output PWM during ESP32 boot**, before our code runs, on the tether cutdown gate | Known ESP32 behaviour, flagged in `e2037e0`'s comments | **Open.** Never scoped. Now matters, since the code drives the tether |
 | B12 | **Unplanned fall on the tether got no chute** (old ASCENT state only watched altitude) | Walking through "what if the chip reboots on the tether" | Fixed: any fall in ARMED → GUIDED → chute. Untested |
-| B13 | **Gimbal lock nose-down** | Team analysis (CLAUDE.md §7.1) | **Open.** Also: BNO055 pitch spans ±180° and roll ±90° (probe saw pitch 158°, −171°), so the singular angle is roll. The README's "pitch at −90°" and an old gimbal flag on `|pitch|` may name the wrong axis. Verify with a bench tip test |
+| B13 | **Gimbal lock nose-down** | Team analysis (CLAUDE.md §7.1) | **Re-diagnosed 2026-10-29 (tilt test): wraparound, not gimbal lock.** With +Z out the nose, nose-down gives roll ≈ 0, pitch ≈ ±180°, and pitch jumped ~355° on a few degrees of wobble. The singular angle (roll ±90°) is the node horizontal. The README's "pitch at −90°" is wrong for this mounting. Fix: quaternion (§2.10), decided, not in code |
 | B14 | Flight log saved 30 s after the chute in `e2037e0` | Review of the log design | Fixed by `a6e7d99` (save at chute) |
 | B15 | Flight log lacked fin angles, flags and chute cause in `a6e7d99` | Comparing logs against what performance validation needs | Fixed in `cde6715` |
 | B16 | Log flush blocks ~1 s, longer than the new 1 s watchdog | Reasoning while adding the watchdog | Fixed: watchdog fed inside flush, dump and erase |
@@ -222,6 +277,8 @@ The campaign's two fails are addressed in the current code, but not re-tested: M
 | B29 | **The sim starts flying level at 30.4 m/s**, not hanging still then falling nose-down from 0 m/s | Reading the initial state | **Open**. Skips the low-q̄ seconds after release, when fins have almost no authority |
 | B30 | Sim comment says the horizon is ~0.25 s at 200 Hz; the call runs it at 100 Hz, so 0.5 s | Reading `The_Code.py` | Open, cosmetic |
 | B31 | The sim was uploaded into `.vscode/` (VS Code's settings folder) | GitHub commit `4d704ed` | Open. Suggest moving to e.g. `sim/` after checking with the author |
+| B32 | **The SIL plant can't produce side force**, so no guidance can move it. Drag acts along the velocity; all aero side force is at the fins, at the same lever arm as the control force, so in any steady tilt the two cancel. Missing: body lift (centre of pressure ahead of the fins) and axial drag along the tilted body axis (large for grid fins) | One-off guide run, 2026-10-29: nose held 1.65° toward a target 150 m east, lateral motion 0.00 m | **Open** (SIL, controls). Also a physics question: side force per degree of tilt decides how far 5° can move the landing point. Needs the paper's normal-force data or a wind-tunnel number |
+| B33 | Placeholder controller holds 1.65° of a 5° tilt command | Same run. Proportional only, fighting the vehicle's static stability | Expected for a placeholder. For the controls lead: needs integral action or feedforward to track `nose_des` |
 | B24 | **Stale comment**: `PIN_TETHER` still says "not driven yet" | Found while writing these notes | **Open**: one-line fix |
 | B25 | `bench_test` sketch didn't compile (`LINE_MAX` vs `CMD_LEN`) | Compile error | Fixed by jkd2274, `50e9f72` |
 | B26 | PlatformIO broke: OS upgraded Python 3.12 → 3.14 | `pio` failed with "No module named platformio" | Fixed by rebuilding its environment |
@@ -243,6 +300,7 @@ The campaign's two fails are addressed in the current code, but not re-tested: M
 | C1 | "The M10 ignores M8-style config messages (CFG-RATE, CFG-NAV5, CFG-MSG)" | **Wrong.** All ACKed and took effect (10-15). Fixed in `CLAUDE.md` and `test_campaign/gps_cfg.h` (2026-10-25) |
 | C2 | A free-fall check can catch a power loss anywhere in the fall | Only the first ~3 s: by then drag pushes the accelerometer back toward 1 g, the same as sitting still. After a full power-off the GPS also cold-starts (~30 s) |
 | C3 | `setExtCrystalUse()` caused the IMU dropout (B4) | Not supported: 20/20 A/B restarts were fine |
+| C4 | CLAUDE.md: "dropped from a tethered balloon" | **Wrong.** The balloon is free; the tether is the line from balloon to node. Fixed in CLAUDE.md (2026-10-29) |
 
 ---
 
@@ -284,9 +342,12 @@ The software-in-the-loop harness on `sil` would cover most of this list, but it 
 - [ ] Full power system under servo stall: battery sag, ESP32 brownout, regulator heat (B20, B21)
 - [ ] Cutdown circuits under load
 - [ ] Wiggle test for the IMU dropout (B4)
+- [ ] **Which fin lines up with which sensor axis (X/Y)**: tip the node toward fin 1, then fin 2. Required before any flight with fins active
+- [ ] Magnetometer heading with servos sweeping vs still, node assembled. Over ~20° shift rules out the magnetometer as north (§2.10)
+- [ ] Bluetooth on vs off: GPS sats and signal strength, 50 Hz loop timing
 
 **Sensors in motion**
-- [ ] Attitude with the node nose down: gimbal lock check (B13)
+- [x] Attitude with the node nose down (B13): done 10-29, wraparound found, not gimbal lock
 - [ ] GPS altitude error and latency while descending fast (`GPS_LAG_S`)
 - [ ] Free-fall threshold on a real drop
 - [ ] GPS retention after a full power cycle with no backup battery
@@ -310,5 +371,5 @@ The software-in-the-loop harness on `sil` would cover most of this list, but it 
 5. Apply the servo fixes: `attach(…, 500, 2500)` and `US_PER_DEG` ≈ 11.1.
 6. Where the sim should live, and who owns bringing it in line with the vehicle.
 7. ~~Merge plan~~ Done 2026-10-25 on `merge-into-master`; the user merges the PR on GitHub. Still to decide with ic-make: deleting `iccode`.
-8. Fly the first drop with fins centered?
+8. ~~Fly the first drop with fins centered?~~ Yes: fin mode defaults to `centered` (§2.10, 2026-10-29).
 9. Set `SITE_ALT_MSL` and the landing target for the launch site.
