@@ -34,13 +34,11 @@
 #define PIN_SV2   25
 #define PIN_SV3   16
 #define PIN_SV4   17
-#define PIN_TETHER 14   // not driven yet. GPIO14 outputs PWM during boot, move it before wiring a release
+#define PIN_TETHER 14   // tether nichrome. GPIO14 may output PWM during boot, before this code runs (notes B11)
 #define PIN_PARA   13
 
 const float DT      = 0.02f;
 const float FIN_LIM = 45.0f;
-const float R2D     = 57.2957795f;
-const float D2R     = 0.0174532925f;
 
 const int   TRIM_US[4] = {1500, 1500, 1500, 1500};
 const float SV_DIR[4]  = {+1, +1, +1, +1};   // flip after bench check
@@ -94,6 +92,7 @@ const uint32_t WDT_MS         = 1000;    // loop() must check in this often or t
 // and the override survives reboots. "t clear" goes back to these.
 const double TARGET_LAT = 0.0;   // SET BEFORE FLYING
 const double TARGET_LON = 0.0;   // SET BEFORE FLYING
+const float  GO_TARGET_MAX_M = 2000.0f;   // go: guide refuses a target further than this from here
 
 // flash log, both control.h structs + gps. 1 Hz straight to flash before release.
 // a 50 Hz ram buffer runs all the time; from LOG_PRE_MS before release until
@@ -643,10 +642,10 @@ void printTarget() {
   con.printf("target %.7f, %.7f (%s)\n", tgt_lat, tgt_lon, tgt_marked ? "marked" : "hardcoded");
 }
 
-void markTarget() {
-  if (!gpsFix) { con.println("ERR no gps fix"); return; }
-  tgt_lat = pvt.lat * 1e-7;
-  tgt_lon = pvt.lon * 1e-7;
+// saved to nvs, survives reboots until "t clear"
+void setTarget(double lat, double lon) {
+  tgt_lat = lat;
+  tgt_lon = lon;
   tgt_marked = true;
   prefs.begin("dragon", false);
   prefs.putDouble("lat", tgt_lat);
@@ -655,6 +654,22 @@ void markTarget() {
   prefs.end();
   printTarget();
   logNote("# target,%.7f,%.7f,marked", tgt_lat, tgt_lon);
+}
+
+void markTarget() {
+  if (!gpsFix) { con.println("ERR no gps fix"); return; }
+  setTarget(pvt.lat * 1e-7, pvt.lon * 1e-7);
+}
+
+// "t <lat> <lon>", decimal degrees
+void typeTarget(const char *a, const char *b) {
+  char *ea = nullptr, *eb = nullptr;
+  double lat = a ? strtod(a, &ea) : NAN;
+  double lon = b ? strtod(b, &eb) : NAN;
+  bool ok = a && b && !*ea && !*eb && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
+            !(lat == 0 && lon == 0);
+  if (!ok) { con.println("ERR t <lat> <lon>, decimal degrees, e.g. t 30.2849 -97.7341"); return; }
+  setTarget(lat, lon);
 }
 
 void clearTarget() {
@@ -757,9 +772,23 @@ void goCheck() {
   if (!gpsGood)        add(" gps not good,");
   if (!groundValid)    add(" no ground reference,");
   if (!log_ok)         add(" log not open,");
+  // distance from here to the target: a target left over from another site shows up here
+  float dist = NAN, brg = NAN;
+  if (gpsFix) {
+    float tn, te;
+    latlonToNE(pvt.lat * 1e-7, pvt.lon * 1e-7, tgt_lat, tgt_lon, tn, te);
+    dist = sqrtf(tn * tn + te * te);
+    brg = atan2f(te, tn) * 57.2957795f;
+    if (brg < 0) brg += 360.0f;
+  }
   if (finMode == FM_GUIDE) {
     if (!magCalLoaded) add(" mag cal not loaded,");
     if (!tgt_marked)   add(" target not marked,");
+    if (tgt_marked && dist > GO_TARGET_MAX_M) {
+      char r[40];
+      snprintf(r, sizeof r, " target %.1f km away,", dist / 1000.0f);
+      add(r);
+    }
   }
   size_t n = strlen(why);
   if (n) why[n - 1] = 0;   // trailing comma
@@ -767,6 +796,9 @@ void goCheck() {
   con.printf("%s%s\n", go ? "GO" : "NO-GO:", why);
   con.printf("  fins %s, canopy offset %s, target %s, bluetooth turns off at arm\n",
              FIN_MODE_NAME[finMode], canopyOffset ? "on" : "off", tgt_marked ? "marked" : "hardcoded");
+  if (isfinite(dist)) con.printf("  target %.0f m away, bearing %.0f deg%s\n", dist, brg,
+                                 dist > GO_TARGET_MAX_M ? "  CHECK: from another site?" : "");
+  else con.println("  target distance unknown: no gps fix");
   if (isnan(SITE_ALT_MSL)) con.println("  warning: SITE_ALT_MSL not set");
   if (!tgt_marked && finMode != FM_GUIDE) con.println("  note: target not marked, only matters for guide");
   logNote("# go,%s%s", go ? "GO" : "NO-GO:", why);
@@ -1167,6 +1199,7 @@ void tick(uint32_t now) {
 void help() {
   con.println("t        show landing target\n"
                  "t here   mark current gps fix as landing target\n"
+                 "t <lat> <lon>  set landing target, decimal degrees\n"
                  "t clear  back to hardcoded target\n"
                  "f        fin mode for the fall (starts centered every power-on)\n"
                  "f centered | f stabilize | f guide\n"
@@ -1193,7 +1226,7 @@ void handleLine(char *s) {
     if (!a) printTarget();
     else if (!strcmp(a, "here")) markTarget();
     else if (!strcmp(a, "clear")) clearTarget();
-    else con.println("ERR t | t here | t clear");
+    else typeTarget(a, strtok(NULL, " \t"));
   }
   else if (!strcmp(c, "f")) { if (!a) printFinMode(); else setFinMode(a); }
   else if (!strcmp(c, "m")) {

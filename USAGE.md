@@ -54,7 +54,7 @@ Opening the monitor usually resets the board.
    - `arm NO, imu failed`: will not arm or cut. Fix the IMU.
 4. Set up the fall. Every power-on starts with fins `centered`:
    - `f stabilize` or `f guide` if this drop flies the fins.
-   - For `guide`: `t here` at the target (or before walking away from it) and saved IMU calibration (`m`).
+   - For `guide`: a target (`t here` standing on it, or `t <lat> <lon>`) and saved IMU calibration (`m`). The target is saved and survives power-off, so check the distance `go` prints: a target left from another site shows up there.
 5. Type `go`. One person reads the answer aloud. **Hold the launch unless it says `GO`.**
 6. Launch. Bluetooth turns off for good when it arms. Do not power-cycle it; that restarts the 3-minute wait and resets the fin mode.
 
@@ -108,11 +108,12 @@ Type the command and press Enter. They work only in boot, standby and landed.
 | `t` | Show landing target |
 | `t here` | Set landing target to current GPS fix |
 | `t clear` | Back to the hardcoded target |
+| `t <lat> <lon>` | Set landing target to these coordinates, decimal degrees (`t 30.2849 -97.7341`) |
 | `f` | Show the fin mode, and why `guide` would fly as `stabilize` |
 | `f centered` / `f stabilize` / `f guide` | Set the fin mode for the fall. Back to `centered` at every power-on |
 | `m` | IMU calibration status |
 | `m save` / `m clear` | Save IMU calibration (all four must read 3) / forget it |
-| `go` | Launch check: `GO`, or `NO-GO:` and the reasons |
+| `go` | Launch check: `GO`, or `NO-GO:` and the reasons. Also prints the target's distance and bearing from here; with `guide`, a target over 2 km away is NO-GO |
 | `l` | List log files and flash use |
 | `d` | Print the newest log |
 | `d 3` | Print `/log003.csv` |

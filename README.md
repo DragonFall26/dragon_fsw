@@ -22,7 +22,9 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 | `.vscode/The_Code.py` | HrishikeshaRout-dev's 6-DOF Python sim (standalone study) |
 | `DRAGON_notes.md` | Every decision, bug and test result so far |
 
-## Branches
+## Old branches
+
+Both target the flight sketch from before the 2026-10-25 merge and aren't maintained. `test/sil/` replaces `sil`.
 
 | Branch | Adds |
 |---|---|
@@ -109,7 +111,7 @@ The chute fires at most once. Both nichrome outputs are switched off by their ow
 
 ### Ground commands
 
-Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t clear` landing target, `f` fin mode, `m` IMU calibration, `drift on|off` canopy offset, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
+Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` canopy offset, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
 
 ## Control layer rules
 
