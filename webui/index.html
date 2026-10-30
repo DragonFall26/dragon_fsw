@@ -211,7 +211,13 @@ function applyTarget() {
   $("tset").disabled = !on;
   $("tset").textContent = tgtMarked ? "Unset" : "Set";
 }
-$("tmark").addEventListener("click", () => send("t here"));
+// Mark here fills the boxes from the live gps position; Set sends it
+let lastStatus = null;
+$("tmark").addEventListener("click", () => {
+  if (!lastStatus || lastStatus.lat === null) { logLine("[ui] no gps fix yet, can't mark here", "br"); return; }
+  $("lat").value = lastStatus.lat.toFixed(7);
+  $("lon").value = lastStatus.lon.toFixed(7);
+});
 $("tset").addEventListener("click", () => {
   if (tgtMarked) { send("t clear"); return; }
   const la = $("lat").value.trim(), lo = $("lon").value.trim();
@@ -321,6 +327,7 @@ function drawBubble(s) {
 }
 
 function onStatus(s, rate) {
+  lastStatus = s;
   $("mode").textContent = MODES[s.mode] || s.mode;
   $("ms").textContent = (s.ms / 1000).toFixed(1);
   $("rate").textContent = rate.toFixed(1);

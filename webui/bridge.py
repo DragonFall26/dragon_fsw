@@ -199,19 +199,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 n, size, kind = int(q["n"][0]), int(q["size"][0]), q.get("kind", ["data"])[0]
             except (KeyError, ValueError):
                 return self.send_error(400)
-            lines = dump_log(n, size)
-            if lines is None: return self.reply(409, {"error": "download failed: timed out, or bluetooth kept dropping data (see console)"})
+            log_lines = dump_log(n, size)
+            if log_lines is None: return self.reply(409, {"error": "download failed: timed out, or bluetooth kept dropping data (see console)"})
             if kind == "notes":
-                body, name, ctype = "\n".join(l for l in lines if l.startswith("#")) + "\n", f"DRAGON_log{n:03d}_notes.txt", "text/plain"
+                body, name, ctype = "\n".join(l for l in log_lines if l.startswith("#")) + "\n", f"DRAGON_log{n:03d}_notes.txt", "text/plain"
             elif kind == "view":
-                data = [l for l in lines if l and not l.startswith("#")]
+                data = [l for l in log_lines if l and not l.startswith("#")]
                 rows = data[1:]
                 ms = [int(r.split(",")[0]) for r in rows if r.split(",")[0].isdigit()]
-                return self.reply(200, {"notes": [l for l in lines if l.startswith("#")], "header": data[0] if data else "",
+                return self.reply(200, {"notes": [l for l in log_lines if l.startswith("#")], "header": data[0] if data else "",
                                         "rows": len(rows), "t0": ms[0] / 1000 if ms else None, "t1": ms[-1] / 1000 if ms else None,
                                         "head": rows[:5], "tail": rows[-5:]})
             else:   # data: column names + rows, straight into MATLAB readtable
-                body, name, ctype = "\n".join(l for l in lines if l and not l.startswith("#")) + "\n", f"DRAGON_log{n:03d}.csv", "text/csv"
+                body, name, ctype = "\n".join(l for l in log_lines if l and not l.startswith("#")) + "\n", f"DRAGON_log{n:03d}.csv", "text/csv"
             b = body.encode()
             self.send_response(200)
             self.send_header("Content-Type", ctype + "; charset=utf-8")
