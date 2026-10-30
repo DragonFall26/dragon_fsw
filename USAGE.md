@@ -63,7 +63,10 @@ Opening the monitor usually resets the board.
 The board shows up as `DRAGON` from power-on until it arms. Range is about 10–30 m.
 
 - Android: pair, then any Bluetooth serial terminal app.
-- Linux: pair with `bluetoothctl`, then `sudo rfcomm bind 0 <MAC>` and `pio device monitor -p /dev/rfcomm0`.
+- Linux (tested 2026-10-29, no pairing or sudo needed):
+  1. Bluetooth on: `rfkill unblock bluetooth` and `bluetoothctl power on`.
+  2. First time only: `bluetoothctl --timeout 15 scan on`, note the address next to `DRAGON`, then `bluetoothctl trust <MAC>`.
+  3. `python3 tools/bt_term.py <MAC>`. Status lines are hidden; add `--csv` to see them. Ctrl+C quits.
 - Windows: pair; it appears as a COM port.
 
 Same commands and output as USB. After a disconnect, wait a few seconds before reconnecting ("device busy" otherwise).
