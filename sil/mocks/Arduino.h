@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdarg>
 #include <algorithm>   // the real esp32 Arduino.h pulls these in too
 #include "sim_io.h"
 
@@ -38,6 +39,7 @@ public:
   size_t printf(const char *fmt, ...);
   size_t print(const char *s);
   size_t println(const char *s);
+  size_t println() { return println(""); }
 private:
   int num;
 };

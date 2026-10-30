@@ -15,6 +15,7 @@ public:
   void close() {}
   int available() { return 0; }
   int read() { return -1; }
+  size_t read(uint8_t *, size_t) { return 0; }
   size_t size() const { return 0; }
   const char *name() const { return ""; }
   File openNextFile() { return File(); }

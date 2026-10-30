@@ -18,6 +18,7 @@ extern int servo_us[NPINS];        // last pulse width per pin, 0 = never writte
 
 struct ImuOut {
   float heading, roll, pitch;      // deg, bno euler packing
+  float qw, qx, qy, qz;            // bno quaternion, sensor -> ENU
   float gx, gy, gz;                // rad/s, sensor frame
   float ax, ay, az;                // m/s^2, specific force, sensor frame
 };

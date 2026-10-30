@@ -110,14 +110,26 @@ void record(double t) {
   double fmag = sqrt(f[0]*f[0] + f[1]*f[1] + f[2]*f[2]);
   plant.alpha_beta(a, b);
 
+  // what the flight code sees, as euler from nose-down trim like the truth columns
+  double mq[4] = {st.quat[0], st.quat[1], st.quat[2], st.quat[3]}, MC[3][3], T[3][3], MD[3][3];
+  double m_r, m_p, m_y;
+  sil::quat_to_dcm(mq, MC);
+  sil::trim_dcm(T);
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      MD[i][j] = 0;
+      for (int k = 0; k < 3; k++) MD[i][j] += T[k][i] * MC[k][j];
+    }
+  sil::dcm_to_euler(MD, m_r, m_p, m_y);
+
   if (md == GUIDED) {
     max_roll  = std::max(max_roll,  fabs(r * R2DEG));
     max_pitch = std::max(max_pitch, fabs(p * R2DEG));
     max_yaw   = std::max(max_yaw,   fabs(y * R2DEG));
     n_guided++;
     for (int i = 0; i < 4; i++) if (fabs(fin[i]) >= FIN_LIM - 0.01f) { n_sat++; break; }
-    if (isnan(st.roll) || isnan(cmd.d_roll)) n_nan++;
-    float mr = st.roll * R2DEG, my = st.yaw * R2DEG;
+    if (isnan(st.quat[0]) || isnan(cmd.d_roll)) n_nan++;
+    float mr = m_r * R2DEG, my = m_y * R2DEG;
     if (have_prev && (fabs(mr - prev_r) > JUMP_DEG || fabs(my - prev_y) > JUMP_DEG)) n_jump++;
     prev_r = mr; prev_y = my; have_prev = true;
   }
@@ -131,7 +143,7 @@ void record(double t) {
     t, md, plant.alt(), plant.airspeed(), plant.qbar(), a * R2DEG, b * R2DEG,
     r * R2DEG, p * R2DEG, y * R2DEG,
     plant.x[10] * R2DEG, plant.x[11] * R2DEG, plant.x[12] * R2DEG,
-    st.roll * R2DEG, st.pitch * R2DEG, st.yaw * R2DEG,
+    m_r * R2DEG, m_p * R2DEG, m_y * R2DEG,
     cmd.d_roll, cmd.d_pitch, cmd.d_yaw,
     fin[0], fin[1], fin[2], fin[3],
     plant.fin[0] * R2DEG, plant.fin[1] * R2DEG, plant.fin[2] * R2DEG, plant.fin[3] * R2DEG,
@@ -180,34 +192,55 @@ std::normal_distribution<double> imu_n01(0.0, 1.0);
 // adafruit lib output steps: euler 1/16 deg, gyro 1/16 dps (in rad/s), accel 0.01 m/s^2
 double quant(double v, double step) { return step * std::round(v / step); }
 
+// unit quaternion of a dcm, same convention as sil::quat_to_dcm
+static void dcm_to_quat(const double C[3][3], double q[4]) {
+  double tr = C[0][0] + C[1][1] + C[2][2];
+  if (tr > 0) {
+    double s = 2 * sqrt(tr + 1);
+    q[0] = s / 4; q[1] = (C[2][1] - C[1][2]) / s; q[2] = (C[0][2] - C[2][0]) / s; q[3] = (C[1][0] - C[0][1]) / s;
+  } else if (C[0][0] > C[1][1] && C[0][0] > C[2][2]) {
+    double s = 2 * sqrt(1 + C[0][0] - C[1][1] - C[2][2]);
+    q[0] = (C[2][1] - C[1][2]) / s; q[1] = s / 4; q[2] = (C[0][1] + C[1][0]) / s; q[3] = (C[0][2] + C[2][0]) / s;
+  } else if (C[1][1] > C[2][2]) {
+    double s = 2 * sqrt(1 + C[1][1] - C[0][0] - C[2][2]);
+    q[0] = (C[0][2] - C[2][0]) / s; q[1] = (C[0][1] + C[1][0]) / s; q[2] = s / 4; q[3] = (C[1][2] + C[2][1]) / s;
+  } else {
+    double s = 2 * sqrt(1 + C[2][2] - C[0][0] - C[1][1]);
+    q[0] = (C[1][0] - C[0][1]) / s; q[1] = (C[0][2] + C[2][0]) / s; q[2] = (C[1][2] + C[2][1]) / s; q[3] = s / 4;
+  }
+}
+
 sil::ImuOut sil::imu_read() {
   double r, p, y, w[3] = {plant.x[10], plant.x[11], plant.x[12]}, ws[3];
   double f[3], fs[3];
   plant.spec_force(sil::t_us * 1e-6, f);
-  if (O.mount == "ideal") {
-    // what the flight code assumes: euler about nose-down trim, body rates
-    plant.dev_euler(r, p, y);
-    for (int i = 0; i < 3; i++) { ws[i] = w[i]; fs[i] = f[i]; }
-  } else {
-    // sensor->body. body: sensor x along nose. nose-level: sensor z along nose.
-    double S[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-    if (O.mount == "nose-level") {
-      double R[3][3] = {{0,0,1},{0,1,0},{-1,0,0}};
-      memcpy(S, R, sizeof S);
-    }
-    double C[3][3], Cs[3][3];
-    plant.dcm(C);
-    for (int i = 0; i < 3; i++)
-      for (int j = 0; j < 3; j++) {
-        Cs[i][j] = 0;
-        for (int k = 0; k < 3; k++) Cs[i][j] += C[i][k] * S[k][j];
-      }
-    sil::dcm_to_euler(Cs, r, p, y);
-    for (int i = 0; i < 3; i++) {
-      ws[i] = S[0][i]*w[0] + S[1][i]*w[1] + S[2][i]*w[2];
-      fs[i] = S[0][i]*f[0] + S[1][i]*f[1] + S[2][i]*f[2];
-    }
+  // sensor->body (v_body = S v_sensor). ideal: what the flight code assumes,
+  // sensor z along nose, body y = sensor x (Q_BODY_TO_SENSOR). body: sensor x along nose.
+  // nose-level: sensor z along nose, other axes differ from the flight code's guess.
+  double S[3][3] = {{0,0,1},{1,0,0},{0,1,0}};
+  if (O.mount == "body") {
+    double R[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+    memcpy(S, R, sizeof S);
+  } else if (O.mount == "nose-level") {
+    double R[3][3] = {{0,0,1},{0,1,0},{-1,0,0}};
+    memcpy(S, R, sizeof S);
   }
+  double C[3][3], Cs[3][3];
+  plant.dcm(C);
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      Cs[i][j] = 0;
+      for (int k = 0; k < 3; k++) Cs[i][j] += C[i][k] * S[k][j];
+    }
+  sil::dcm_to_euler(Cs, r, p, y);
+  for (int i = 0; i < 3; i++) {
+    ws[i] = S[0][i]*w[0] + S[1][i]*w[1] + S[2][i]*w[2];
+    fs[i] = S[0][i]*f[0] + S[1][i]*f[1] + S[2][i]*f[2];
+  }
+  // bno quaternion is sensor -> ENU. NED -> ENU swaps x/y and flips z
+  double Ce[3][3], qe[4];
+  for (int j = 0; j < 3; j++) { Ce[0][j] = Cs[1][j]; Ce[1][j] = Cs[0][j]; Ce[2][j] = -Cs[2][j]; }
+  dcm_to_quat(Ce, qe);
   sil::ImuOut o;
   const double EUL = 1.0 / 16, GYR = 1.0 / 16 / R2DEG, ACC = 0.01;
   auto n = [](double s) { return s * imu_n01(imu_rng); };
@@ -220,6 +253,12 @@ sil::ImuOut sil::imu_read() {
   o.ax = (float)quant(fs[0] + n(IMU_ACC_SIGMA), ACC);
   o.ay = (float)quant(fs[1] + n(IMU_ACC_SIGMA), ACC);
   o.az = (float)quant(fs[2] + n(IMU_ACC_SIGMA), ACC);
+  // same angle noise as the euler outputs, then the chip's 1/2^14 step
+  const double QSTEP = 1.0 / 16384, qs = IMU_EUL_SIGMA / R2DEG / 2;
+  double qn[4] = {qe[0], qe[1] + n(qs), qe[2] + n(qs), qe[3] + n(qs)};
+  double nn = sqrt(qn[0]*qn[0] + qn[1]*qn[1] + qn[2]*qn[2] + qn[3]*qn[3]);
+  o.qw = (float)quant(qn[0] / nn, QSTEP); o.qx = (float)quant(qn[1] / nn, QSTEP);
+  o.qy = (float)quant(qn[2] / nn, QSTEP); o.qz = (float)quant(qn[3] / nn, QSTEP);
   return o;
 }
 

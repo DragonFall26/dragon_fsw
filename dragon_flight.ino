@@ -15,6 +15,7 @@
 #include <ESP32Servo.h>
 #include <LittleFS.h>
 #include <Preferences.h>
+#include <BluetoothSerial.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <esp_heap_caps.h>
@@ -22,6 +23,7 @@
 #include <esp_arduino_version.h>
 #include <atomic>
 #include "control.h"
+#include "guidance.h"
 
 // ---------------- config ----------------
 #define PIN_SDA   21
@@ -78,6 +80,14 @@ const float    SITE_ALT_MSL   = NAN;     // m MSL. SET BEFORE FLYING
 const float    SITE_TOL       = 50.0f;   // m
 
 const int      FROZEN_N       = 4;       // identical imu reads in a row = dead sensor
+const float    QUAT_NORM_TOL  = 0.05f;   // bno quaternion further than this from unit length = bad read
+
+// imu mounting. the bno quaternion is sensor -> ENU; the controller wants body -> NED,
+// body x = nose. q_body_ned = Q_ENU_TO_NED * q_bno * Q_BODY_TO_SENSOR.
+// sensor +Z out the nose: measured 2026-10-29 (docs/node_parameters.md).
+// body y = sensor X, body z = sensor Y: X/Y vs the fins UNVERIFIED
+const float Q_ENU_TO_NED[4]     = {0.0f, 0.70710678f, 0.70710678f, 0.0f};
+const float Q_BODY_TO_SENSOR[4] = {0.5f, -0.5f, -0.5f, -0.5f};
 const uint32_t WDT_MS         = 1000;    // loop() must check in this often or the chip resets
 
 // landing target. hardcoded default, "t here" on the ground overrides it
@@ -96,6 +106,7 @@ const uint32_t LOG_PRE_MS    = 5000;
 const uint32_t T_LOG_TAIL_MS = 30000;
 const int      LOG_FILES_MAX = 100;
 const size_t   CMD_LEN       = 32;
+const char    *BT_NAME       = "DRAGON";
 
 // gps: u-blox M8, UBX NAV-PVT only (no NMEA)
 const uint32_t GPS_BAUD       = 38400;
@@ -106,6 +117,8 @@ const uint32_t VEL_MAX_AGE_MS = 500;     // older than this, assume 1 g since th
 const uint8_t  DYN_PAD        = 3;       // pedestrian, tighter filter while on the pad
 const uint8_t  DYN_FLIGHT     = 8;       // airborne <4g
 const float    G0             = 9.80665f;
+const int      WIND_N         = 200;     // fixes averaged for the wind, 20 s at 10 Hz
+const int      WIND_MIN_N     = 100;     // fewer at release = no wind estimate
 
 // ground reference
 const uint32_t GROUND_SETTLE_MS = 120000;   // unbroken good fix before averaging starts
@@ -127,11 +140,19 @@ enum Mode { BOOT, STANDBY, GUIDED, CHUTE, LANDED, ARMED };   // logged as number
 const char *MODE_NAME[] = {"boot", "standby", "guided", "chute", "landed", "armed"};
 Mode mode = BOOT;
 
+// what the fins do in GUIDED. ram only: every power-on starts centered
+enum FinMode : uint8_t { FM_CENTERED, FM_STABILIZE, FM_GUIDE };
+const char *FIN_MODE_NAME[] = {"centered", "stabilize", "guide"};
+FinMode finMode = FM_CENTERED;
+bool magCalLoaded = false;   // bno magnetometer offsets restored at boot
+bool canopyOffset = false;   // guide aims upwind for drift under canopy. ram only, off every power-on
+
 // flash log record (ram ring), up here so arduino's generated prototypes see it
 struct __attribute__((packed)) LogRec {
   uint32_t ms;
-  uint8_t  mode, flags;          // flags: 1 imu valid, 2 gps 3d fix, 4 fin clamped, 8 chute out, 16 freefall, 32 tether on
-  int16_t  roll, pitch, yaw;     // 1e-4 rad
+  uint8_t  mode, flags;          // flags: 1 imu valid, 2 gps 3d fix, 4 fin clamped, 8 chute out, 16 freefall, 32 tether on,
+                                 // 64 fin mode stabilize, 128 fin mode guide (in effect, after the guide gate)
+  int16_t  quat[4];              // 1e-4, body -> NED, w x y z
   int16_t  p, q, r;              // 1e-3 rad/s
   int16_t  cmd[3];               // 0.01 deg
   int16_t  fin[4];               // 0.01 deg, after mixer and clamp
@@ -144,9 +165,12 @@ struct __attribute__((packed)) LogRec {
   int16_t  agl, drop, hest;      // 0.1 m
   int16_t  acc;                  // 0.01 m/s^2
   uint16_t qbar;                 // Pa
+  int16_t  windN, windE;         // cm/s. live mean while armed, frozen after release, nan = none
+  int16_t  noseN, noseE;         // 1e-4, nose_des north/east part (sin of tilt toward the target)
 };
 
 VehicleState st;
+ControlRef   ref = {{0.0f, 0.0f, 1.0f}};   // straight down until guidance exists
 ControlCmd   cmd;
 float fin[4];
 uint32_t t_mode = 0, t_ctrl = 0, t_log = 0, t_flog = 0;
@@ -155,7 +179,7 @@ float accMag = 9.80665f;   // raw accel magnitude, includes gravity
 bool  accOk = false;
 bool  finSat = false;      // mixer or limits clamped a fin this tick
 volatile bool tetherOn = false;   // tether nichrome output is HIGH
-float lastRaw[9] = {};
+float lastRaw[10] = {};
 int   frozenN = 0;
 
 // release / chute
@@ -182,6 +206,8 @@ RTC_NOINIT_ATTR Persist persist;
 const uint32_t PERSIST_MAGIC = 0x464C5433;
 bool recovered = false;
 void savePersist();   // used before its definition; pio doesn't auto-declare like the arduino ide
+void logNote(const char *fmt, ...);
+void btConsoleStop();
 
 double tgt_lat = TARGET_LAT, tgt_lon = TARGET_LON;
 bool   tgt_marked = false;
@@ -194,11 +220,37 @@ char   logName[16];
 char   line[CMD_LEN];
 size_t line_len = 0;
 
+// console: usb always, bluetooth too while on the ground (off for good at ARMED).
+// bluetooth write() queues one packet per call and blocks up to 1 s when full,
+// so only whole strings or chunks go to it, never single bytes
+BluetoothSerial bt;
+bool btOn = false;
+
+struct Console {
+  void out(const char *s, size_t n) {
+    Serial.print(s);
+    if (btOn && bt.hasClient()) bt.write((const uint8_t *)s, n);
+  }
+  void printf(const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    out(buf, n < (int)sizeof buf ? n : sizeof buf - 1);
+  }
+  void println(const char *s = "") { out(s, strlen(s)); out("\n", 1); }
+};
+Console con;
+
 // ---------------- helpers ----------------
-float wrapPi(float a) {
-  while (a >  PI) a -= TWO_PI;
-  while (a < -PI) a += TWO_PI;
-  return a;
+// hamilton product, w x y z. o = a * b
+void quatMul(const float a[4], const float b[4], float o[4]) {
+  o[0] = a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3];
+  o[1] = a[0]*b[1] + a[1]*b[0] + a[2]*b[3] - a[3]*b[2];
+  o[2] = a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1];
+  o[3] = a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0];
 }
 
 void centerFins() {
@@ -208,12 +260,12 @@ void centerFins() {
 }
 
 void readState() {
-  sensors_event_t ori, gyr, acc;
+  sensors_event_t gyr, acc;
   st.valid = false;
   accOk = false;
   if (!imu_ok) return;
-  if (!bno.getEvent(&ori, Adafruit_BNO055::VECTOR_EULER)) return;
-  bno.getEvent(&gyr, Adafruit_BNO055::VECTOR_GYROSCOPE);
+  imu::Quaternion qb = bno.getQuat();
+  if (!bno.getEvent(&gyr, Adafruit_BNO055::VECTOR_GYROSCOPE)) return;
   // raw accelerometer, gravity included: ~9.8 at rest or on the tether, ~0 in freefall.
   // not VECTOR_LINEARACCEL, which has gravity removed and reads the other way round
   bno.getEvent(&acc, Adafruit_BNO055::VECTOR_ACCELEROMETER);
@@ -221,21 +273,24 @@ void readState() {
   // a failed i2c read comes back as all zeros, which would look like freefall
   accOk = !(ax == 0 && ay == 0 && az == 0) && isfinite(ax) && isfinite(ay) && isfinite(az);
   if (accOk) accMag = sqrtf(ax * ax + ay * ay + az * az);
-  // bno euler: x=heading, y=roll, z=pitch
-  st.roll  = wrapPi(ori.orientation.y * D2R);
-  st.pitch = wrapPi(ori.orientation.z * D2R);
-  st.yaw   = wrapPi(ori.orientation.x * D2R);
-  st.p = gyr.gyro.x;
-  st.q = gyr.gyro.y;
-  st.r = gyr.gyro.z;
+  // sensor -> body: body x = sensor z, body y = sensor x, body z = sensor y (see Q_BODY_TO_SENSOR)
+  float qs[4] = {(float)qb.w(), (float)qb.x(), (float)qb.y(), (float)qb.z()};
+  float qn = sqrtf(qs[0]*qs[0] + qs[1]*qs[1] + qs[2]*qs[2] + qs[3]*qs[3]);
+  float tmp[4];
+  quatMul(Q_ENU_TO_NED, qs, tmp);
+  quatMul(tmp, Q_BODY_TO_SENSOR, st.quat);
+  if (qn > 0) for (int i = 0; i < 4; i++) st.quat[i] /= qn;
+  st.p = gyr.gyro.z;
+  st.q = gyr.gyro.x;
+  st.r = gyr.gyro.y;
   st.qbar = 0;      // fill in once gps velocity works
   st.dt = DT;
-  if (isnan(st.roll) || isnan(st.pitch) || isnan(st.yaw)) return;
+  if (!isfinite(qn) || fabsf(qn - 1.0f) > QUAT_NORM_TOL) return;   // zeros or junk
   // an idle or unplugged bno can answer with zeros or repeat the same numbers
-  float raw[9] = {ori.orientation.x, ori.orientation.y, ori.orientation.z,
-                  gyr.gyro.x, gyr.gyro.y, gyr.gyro.z, ax, ay, az};
+  float raw[10] = {qs[0], qs[1], qs[2], qs[3],
+                   gyr.gyro.x, gyr.gyro.y, gyr.gyro.z, ax, ay, az};
   bool same = true;
-  for (int i = 0; i < 9; i++) { if (raw[i] != lastRaw[i]) same = false; lastRaw[i] = raw[i]; }
+  for (int i = 0; i < 10; i++) { if (raw[i] != lastRaw[i]) same = false; lastRaw[i] = raw[i]; }
   frozenN = same ? frozenN + 1 : 0;
   if (!accOk || frozenN >= FROZEN_N) return;
   st.valid = true;
@@ -269,6 +324,7 @@ struct Pvt {
   int32_t  lon, lat;   // 1e-7 deg
   int32_t  hMSL;       // mm
   uint32_t vAcc;       // mm
+  int32_t  velN, velE; // mm/s
   int32_t  velD;       // mm/s, positive down
   uint32_t sAcc;       // mm/s
   uint16_t pDOP;       // 0.01
@@ -308,6 +364,8 @@ void ubxHandle() {
     memcpy(&pvt.lat,  p + 28, 4);
     memcpy(&pvt.hMSL, p + 36, 4);
     memcpy(&pvt.vAcc, p + 44, 4);
+    memcpy(&pvt.velN, p + 48, 4);
+    memcpy(&pvt.velE, p + 52, 4);
     memcpy(&pvt.velD, p + 56, 4);
     memcpy(&pvt.sAcc, p + 68, 4);
     memcpy(&pvt.pDOP, p + 76, 2);
@@ -321,8 +379,8 @@ void ubxHandle() {
     }
   } else if (ubxCls == 0x0A && ubxId == 0x04 && ubxLen >= 40) {   // MON-VER
     monVerGot = true;
-    Serial.printf("gps sw %.30s hw %.10s\n", (const char *)p, (const char *)p + 30);
-    for (uint16_t o = 40; o + 30 <= ubxLen; o += 30) Serial.printf("gps %.30s\n", (const char *)p + o);
+    con.printf("gps sw %.30s hw %.10s\n", (const char *)p, (const char *)p + 30);
+    for (uint16_t o = 40; o + 30 <= ubxLen; o += 30) con.printf("gps %.30s\n", (const char *)p + o);
   }
 }
 
@@ -396,22 +454,22 @@ const int GNSS_GAL_FLAGS = 4 + 2 * 8 + 4;
 
 void configureUblox() {
   int ok = 0, n = 0;
-  auto cfg = [&](const char *what, bool r) { n++; if (r) ok++; else Serial.printf("gps cfg FAIL %s\n", what); };
+  auto cfg = [&](const char *what, bool r) { n++; if (r) ok++; else con.printf("gps cfg FAIL %s\n", what); };
 
   sendUbx(0x0A, 0x04, nullptr, 0);   // MON-VER, prints receiver and firmware
   for (uint32_t t0 = millis(); !monVerGot && millis() - t0 < 500; delay(1)) gpsPoll();
-  if (!monVerGot) Serial.println("gps no MON-VER reply (not u-blox, wrong baud, or not wired)");
+  if (!monVerGot) con.println("gps no MON-VER reply (not u-blox, wrong baud, or not wired)");
 
   // restarts the gnss engine, so the fix starts over. power-on only: a brownout or
   // panic reset mid-fall must not throw away the fix (the module saved it below).
   // older M8 firmware has no Galileo and NAKs it
   if (esp_reset_reason() == ESP_RST_POWERON) {
     bool gnss = ubxCmd(0x06, 0x3E, GNSS_CFG, sizeof GNSS_CFG, 500);
-    if (gnss) Serial.println("gps gnss GPS+Galileo+GLONASS+SBAS");
+    if (gnss) con.println("gps gnss GPS+Galileo+GLONASS+SBAS");
     else {
       GNSS_CFG[GNSS_GAL_FLAGS] = 0;
       gnss = ubxCmd(0x06, 0x3E, GNSS_CFG, sizeof GNSS_CFG, 500);
-      if (gnss) Serial.println("gps gnss GPS+GLONASS+SBAS (no Galileo in this firmware)");
+      if (gnss) con.println("gps gnss GPS+GLONASS+SBAS (no Galileo in this firmware)");
     }
     cfg("gnss", gnss);
   }
@@ -433,7 +491,7 @@ void configureUblox() {
   const uint8_t save[13] = {0, 0, 0, 0, 0x1F, 0x1F, 0, 0, 0, 0, 0, 0, 0x17};
   cfg("save", ubxCmd(0x06, 0x09, save, sizeof save, 1000));
 
-  Serial.printf("gps cfg %d/%d ok\n", ok, n);
+  con.printf("gps cfg %d/%d ok\n", ok, n);
   gpsReady = true;
 }
 
@@ -468,14 +526,14 @@ void updateGround(float alt, uint32_t now) {
       groundValid = true;
       t_groundUpd = now;
       if (!isnan(SITE_ALT_MSL) && fabsf(groundAlt - SITE_ALT_MSL) > SITE_TOL) {
-        Serial.printf("ground avg %.1f m is %.0f m off the site, rebooted in the air? using site\n",
+        con.printf("ground avg %.1f m is %.0f m off the site, rebooted in the air? using site\n",
           groundAlt, groundAlt - SITE_ALT_MSL);
         groundAlt = SITE_ALT_MSL;
       }
       savePersist();
-      Serial.printf("ground ref %.2f m MSL (%d fixes)\n", groundAlt, groundN);
+      con.printf("ground ref %.2f m MSL (%d fixes)\n", groundAlt, groundN);
     } else {
-      Serial.printf("ground only %d good fixes, averaging again\n", groundN);
+      con.printf("ground only %d good fixes, averaging again\n", groundN);
       t_avgStart = now; groundSum = 0; groundN = 0;
     }
     return;
@@ -489,6 +547,32 @@ void updateGround(float alt, uint32_t now) {
   t_groundUpd = now;
 }
 
+// wind: the free balloon drifts with it, so gps velocity while hanging under it
+// ~ wind. mean of the last WIND_N fixes before the first cut, frozen at release
+float windBufN[WIND_N], windBufE[WIND_N];
+int   windHead = 0, windCount = 0;
+float windN = NAN, windE = NAN;   // m/s. live mean while armed, frozen value after release
+bool  windFrozen = false, windValid = false;
+
+void windAdd(float n, float e) {
+  if (windFrozen) return;
+  windBufN[windHead] = n;
+  windBufE[windHead] = e;
+  windHead = (windHead + 1) % WIND_N;
+  if (windCount < WIND_N) windCount++;
+  float sn = 0, se = 0;
+  for (int i = 0; i < windCount; i++) { sn += windBufN[i]; se += windBufE[i]; }
+  windN = sn / windCount;
+  windE = se / windCount;
+}
+
+void windFreeze() {
+  windFrozen = true;
+  windValid = windCount >= WIND_MIN_N;
+  if (!windValid) { windN = NAN; windE = NAN; }
+  con.printf("wind %.1f N %.1f E m/s from %d fixes%s\n", windN, windE, windCount, windValid ? "" : " (too few, not used)");
+}
+
 void updateGps(uint32_t now) {
   if (!pvtNew) return;
   pvtNew = false;
@@ -496,6 +580,7 @@ void updateGps(uint32_t now) {
   gpsGood = gpsFix && pvt.numSV >= GPS_MIN_SATS && pvt.vAcc <= GPS_MAX_VACC * 1000;
   velGood = gpsFix && pvt.sAcc <= GPS_MAX_SACC * 1000;
   if (velGood) { vdHold = pvt.velD * 1e-3f; t_vdHold = now; vz = -vdHold; }
+  if (velGood && mode == ARMED && relAttempt == 0) windAdd(pvt.velN * 1e-3f, pvt.velE * 1e-3f);
   if (!gpsGood) { agl = NAN; return; }
   float alt = pvt.hMSL * 1e-3f;
   if (mode == BOOT || mode == STANDBY) updateGround(alt, now);
@@ -523,24 +608,24 @@ void integrateDrop(uint32_t now) {
 
 void printGps() {
   uint32_t now = millis();
-  Serial.printf("gps %s fix %u sats %u vacc %.1f m sacc %.2f m/s pdop %.1f sbas %s pvt %lu\n",
+  con.printf("gps %s fix %u sats %u vacc %.1f m sacc %.2f m/s pdop %.1f sbas %s pvt %lu\n",
     gpsGood ? "good" : "bad", pvt.fixType, pvt.numSV, pvt.vAcc * 1e-3f, pvt.sAcc * 1e-3f,
     pvt.pDOP * 0.01f, (pvt.flags & 0x02) ? "yes" : "no", (unsigned long)pvtN);
   if (mode == STANDBY) {
-    if (!imu_ok)           Serial.println("arm NO, imu failed");
-    else if (!groundValid) Serial.println("arm NO, no ground reference yet");
-    else                   Serial.printf("arm ready, arms above %.0f m agl\n", ARM_AGL);
+    if (!imu_ok)           con.println("arm NO, imu failed");
+    else if (!groundValid) con.println("arm NO, no ground reference yet");
+    else                   con.printf("arm ready, arms above %.0f m agl\n", ARM_AGL);
   }
   if (groundValid)
-    Serial.printf("ground %.2f m MSL  agl %.1f  vz %.2f\n", groundAlt, agl, vz);
+    con.printf("ground %.2f m MSL  agl %.1f  vz %.2f\n", groundAlt, agl, vz);
   else if (mode != BOOT && mode != STANDBY)
-    Serial.println("ground not set (only measured in standby)");
+    con.println("ground not set (only measured in standby)");
   else if (t_goodSince == 0 || now - t_lastGood > 5000)
-    Serial.println("ground waiting for good fix");
+    con.println("ground waiting for good fix");
   else if (now - t_goodSince < GROUND_SETTLE_MS)
-    Serial.printf("ground settling %lu/%lu s\n", (unsigned long)((now - t_goodSince) / 1000), (unsigned long)(GROUND_SETTLE_MS / 1000));
+    con.printf("ground settling %lu/%lu s\n", (unsigned long)((now - t_goodSince) / 1000), (unsigned long)(GROUND_SETTLE_MS / 1000));
   else
-    Serial.printf("ground averaging %lu/%lu s, %d fixes\n", (unsigned long)((now - t_avgStart) / 1000), (unsigned long)(GROUND_AVG_MS / 1000), groundN);
+    con.printf("ground averaging %lu/%lu s, %d fixes\n", (unsigned long)((now - t_avgStart) / 1000), (unsigned long)(GROUND_AVG_MS / 1000), groundN);
 }
 
 // ---------------- landing target ----------------
@@ -555,11 +640,11 @@ void loadTarget() {
 }
 
 void printTarget() {
-  Serial.printf("target %.7f, %.7f (%s)\n", tgt_lat, tgt_lon, tgt_marked ? "marked" : "hardcoded");
+  con.printf("target %.7f, %.7f (%s)\n", tgt_lat, tgt_lon, tgt_marked ? "marked" : "hardcoded");
 }
 
 void markTarget() {
-  if (!gpsFix) { Serial.println("ERR no gps fix"); return; }
+  if (!gpsFix) { con.println("ERR no gps fix"); return; }
   tgt_lat = pvt.lat * 1e-7;
   tgt_lon = pvt.lon * 1e-7;
   tgt_marked = true;
@@ -569,6 +654,7 @@ void markTarget() {
   prefs.putBool("marked", true);
   prefs.end();
   printTarget();
+  logNote("# target,%.7f,%.7f,marked", tgt_lat, tgt_lon);
 }
 
 void clearTarget() {
@@ -579,6 +665,111 @@ void clearTarget() {
   tgt_lon = TARGET_LON;
   tgt_marked = false;
   printTarget();
+  logNote("# target,%.7f,%.7f,hardcoded", tgt_lat, tgt_lon);
+}
+
+// ---------------- fin mode ----------------
+// guide needs everything guidance depends on; otherwise it flies as stabilize
+bool guideReady() { return st.valid && magCalLoaded && tgt_marked && gpsFix && velGood; }
+
+FinMode effectiveFinMode() {
+  if (finMode == FM_GUIDE && !guideReady()) return FM_STABILIZE;
+  return finMode;
+}
+
+void printFinMode() {
+  con.printf("fins %s", FIN_MODE_NAME[finMode]);
+  if (finMode == FM_GUIDE && !guideReady())
+    con.printf(" (flies as stabilize now:%s%s%s%s%s)", st.valid ? "" : " imu invalid",
+                  magCalLoaded ? "" : " mag cal not loaded", tgt_marked ? "" : " target not marked",
+                  gpsFix ? "" : " no 3d fix", velGood ? "" : " gps velocity bad");
+  con.printf(", canopy offset %s\n", canopyOffset ? "on" : "off");
+}
+
+void setCanopyOffset(const char *a) {
+  if (!strcmp(a, "on")) canopyOffset = true;
+  else if (!strcmp(a, "off")) canopyOffset = false;
+  else { con.println("ERR drift | drift on | drift off"); return; }
+  con.printf("canopy offset %s\n", canopyOffset ? "on" : "off");
+  logNote("# canopy_offset,%s,%lu", canopyOffset ? "on" : "off", (unsigned long)millis());
+}
+
+void setFinMode(const char *a) {
+  int m = -1;
+  for (int i = 0; i < 3; i++) if (!strcmp(a, FIN_MODE_NAME[i])) m = i;
+  if (m < 0) { con.println("ERR f | f centered | f stabilize | f guide"); return; }
+  finMode = (FinMode)m;
+  printFinMode();
+  logNote("# fin_mode,%s,%lu", FIN_MODE_NAME[finMode], (unsigned long)millis());
+}
+
+// ---------------- bno calibration ----------------
+// offsets in their own nvs namespace, so "t clear" can't wipe them.
+// only valid for the node as assembled when they were saved
+void loadMagCal() {
+  adafruit_bno055_offsets_t off;
+  prefs.begin("bnocal", true);
+  bool have = prefs.getBytesLength("off") == sizeof off && prefs.getBytes("off", &off, sizeof off) == sizeof off;
+  prefs.end();
+  if (have && imu_ok) { bno.setSensorOffsets(off); magCalLoaded = true; }
+  con.printf("bno calibration %s\n", magCalLoaded ? "loaded" : (have ? "saved, but imu not ok" : "none saved"));
+}
+
+void printMagCal() {
+  if (!imu_ok) { con.println("ERR no imu"); return; }
+  uint8_t s, g, a, m;
+  bno.getCalibration(&s, &g, &a, &m);
+  con.printf("cal sys %u gyro %u accel %u mag %u (3 = done), saved offsets %s\n",
+             s, g, a, m, magCalLoaded ? "loaded" : "not loaded");
+}
+
+void saveMagCal() {
+  adafruit_bno055_offsets_t off;
+  if (!imu_ok || !bno.getSensorOffsets(off)) {   // the library only reads them when all four are 3
+    con.println("ERR all four must read 3: figure 8 for mag, then hold still in 6 orientations for accel");
+    printMagCal();
+    return;
+  }
+  prefs.begin("bnocal", false);
+  prefs.putBytes("off", &off, sizeof off);
+  prefs.end();
+  magCalLoaded = true;
+  con.println("bno calibration saved");
+  logNote("# mag_cal,saved");
+}
+
+void clearMagCal() {
+  prefs.begin("bnocal", false);
+  prefs.clear();
+  prefs.end();
+  magCalLoaded = false;
+  con.println("bno calibration cleared");
+  logNote("# mag_cal,cleared");
+}
+
+// ---------------- launch check ----------------
+// read aloud before launch: hold unless it says GO
+void goCheck() {
+  char why[160] = "";
+  auto add = [&](const char *r) { strncat(why, r, sizeof why - strlen(why) - 1); };
+  if (mode != STANDBY) add(" not in standby,");
+  if (!st.valid)       add(" imu invalid,");
+  if (!gpsGood)        add(" gps not good,");
+  if (!groundValid)    add(" no ground reference,");
+  if (!log_ok)         add(" log not open,");
+  if (finMode == FM_GUIDE) {
+    if (!magCalLoaded) add(" mag cal not loaded,");
+    if (!tgt_marked)   add(" target not marked,");
+  }
+  size_t n = strlen(why);
+  if (n) why[n - 1] = 0;   // trailing comma
+  bool go = !n;
+  con.printf("%s%s\n", go ? "GO" : "NO-GO:", why);
+  con.printf("  fins %s, canopy offset %s, target %s, bluetooth turns off at arm\n",
+             FIN_MODE_NAME[finMode], canopyOffset ? "on" : "off", tgt_marked ? "marked" : "hardcoded");
+  if (isnan(SITE_ALT_MSL)) con.println("  warning: SITE_ALT_MSL not set");
+  if (!tgt_marked && finMode != FM_GUIDE) con.println("  note: target not marked, only matters for guide");
+  logNote("# go,%s%s", go ? "GO" : "NO-GO:", why);
 }
 
 // ---------------- flash log ----------------
@@ -608,7 +799,7 @@ void ringInit() {
   ringCap = want / sizeof(LogRec);
   if (ringCap) ring = (LogRec *)malloc(ringCap * sizeof(LogRec));
   if (!ring) ringCap = 0;
-  Serial.printf("log ram buffer %lu recs (%.0f s at 50 Hz)\n", (unsigned long)ringCap, ringCap * DT);
+  con.printf("log ram buffer %lu recs (%.0f s at 50 Hz)\n", (unsigned long)ringCap, ringCap * DT);
 }
 
 void record(uint32_t now) {
@@ -619,7 +810,9 @@ void record(uint32_t now) {
   r.mode = mode;
   r.flags = (st.valid ? 1 : 0) | (gpsFix ? 2 : 0) | (finSat ? 4 : 0) | (chuteFired ? 8 : 0) |
             (inFF ? 16 : 0) | (tetherOn ? 32 : 0);
-  r.roll = sat16(st.roll * 1e4f); r.pitch = sat16(st.pitch * 1e4f); r.yaw = sat16(st.yaw * 1e4f);
+  FinMode fm = effectiveFinMode();
+  r.flags |= (fm == FM_STABILIZE ? 64 : 0) | (fm == FM_GUIDE ? 128 : 0);
+  for (int i = 0; i < 4; i++) r.quat[i] = sat16(st.quat[i] * 1e4f);
   r.p = sat16(st.p * 1e3f); r.q = sat16(st.q * 1e3f); r.r = sat16(st.r * 1e3f);
   r.cmd[0] = sat16(cmd.d_roll * 100); r.cmd[1] = sat16(cmd.d_pitch * 100); r.cmd[2] = sat16(cmd.d_yaw * 100);
   for (int i = 0; i < 4; i++) r.fin[i] = sat16(fin[i] * 100);
@@ -631,14 +824,16 @@ void record(uint32_t now) {
   r.agl = sat16(agl * 10); r.drop = sat16(drop * 10); r.hest = sat16(h_est * 10);
   r.acc = sat16(accMag * 100);
   r.qbar = st.qbar > 65535 ? 65535 : (st.qbar < 0 ? 0 : (uint16_t)st.qbar);
+  r.windN = sat16(windN * 100); r.windE = sat16(windE * 100);
+  r.noseN = sat16(ref.nose_des[0] * 1e4f); r.noseE = sat16(ref.nose_des[1] * 1e4f);
   ringHead = (ringHead + 1) % ringCap;
   if (ringCount < ringCap) ringCount++;
   if (flightLog) pendN++;
 }
 
 int formatRec(const LogRec &r, char *buf, size_t sz) {
-  int n = snprintf(buf, sz, "%lu,%u,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%u,%.3f,%d,%.2f,%.2f,%.2f",
-    (unsigned long)r.ms, r.mode, r.roll * 1e-4f, r.pitch * 1e-4f, r.yaw * 1e-4f,
+  int n = snprintf(buf, sz, "%lu,%u,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%u,%.3f,%d,%.2f,%.2f,%.2f",
+    (unsigned long)r.ms, r.mode, r.quat[0] * 1e-4f, r.quat[1] * 1e-4f, r.quat[2] * 1e-4f, r.quat[3] * 1e-4f,
     r.p * 1e-3f, r.q * 1e-3f, r.r * 1e-3f, r.qbar, DT, (r.flags & 1) ? 1 : 0,
     r.cmd[0] * 0.01f, r.cmd[1] * 0.01f, r.cmd[2] * 0.01f);
   n += snprintf(buf + n, sz - n, ",%.2f,%.2f,%.2f,%.2f,%u,%u",
@@ -647,35 +842,51 @@ int formatRec(const LogRec &r, char *buf, size_t sz) {
     n += snprintf(buf + n, sz - n, ",%.7f,%.7f,%.2f", r.lat * 1e-7, r.lon * 1e-7, r.hmsl * 1e-3);
   else
     n += snprintf(buf + n, sz - n, ",,,");
-  n += snprintf(buf + n, sz - n, ",%.2f,%.2f,%u,%.1f,%.1f,%.1f,%.2f\n",
+  n += snprintf(buf + n, sz - n, ",%.2f,%.2f,%u,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.4f,%.4f\n",
     r.vz * 0.01f, r.vacc * 0.01f, r.sats, d16(r.agl, 0.1f), d16(r.drop, 0.1f),
-    d16(r.hest, 0.1f), d16(r.acc, 0.01f));
+    d16(r.hest, 0.1f), d16(r.acc, 0.01f), d16(r.windN, 0.01f), d16(r.windE, 0.01f),
+    r.noseN * 1e-4f, r.noseE * 1e-4f);
   return n;
 }
 
 void logOpen() {
-  if (!LittleFS.begin(true)) { Serial.println("log FAIL: no filesystem"); return; }
+  if (!LittleFS.begin(true)) { con.println("log FAIL: no filesystem"); return; }
   int i = 0;
   for (; i < LOG_FILES_MAX; i++) {
     snprintf(logName, sizeof logName, "/log%03d.csv", i);
     if (!LittleFS.exists(logName)) break;
   }
-  if (i == LOG_FILES_MAX) { Serial.println("log FAIL: too many files, erase with x"); return; }
+  if (i == LOG_FILES_MAX) { con.println("log FAIL: too many files, erase with x"); return; }
   logFile = LittleFS.open(logName, "w");
-  if (!logFile) { Serial.println("log FAIL: open"); return; }
+  if (!logFile) { con.println("log FAIL: open"); return; }
   logBytes  = logFile.printf("# target,%.7f,%.7f,%s\n", tgt_lat, tgt_lon, tgt_marked ? "marked" : "hardcoded");
-  logBytes += logFile.print("ms,mode,roll,pitch,yaw,p,q,r,qbar,dt,valid,"
-                            "d_roll,d_pitch,d_yaw,f1,f2,f3,f4,flags,cause,lat,lon,alt,vz,vacc,sats,agl,drop,h_est,acc\n");
+  logBytes += logFile.print("ms,mode,qw,qx,qy,qz,p,q,r,qbar,dt,valid,"
+                            "d_roll,d_pitch,d_yaw,f1,f2,f3,f4,flags,cause,lat,lon,alt,vz,vacc,sats,agl,drop,h_est,acc,wind_n,wind_e,nose_n,nose_e\n");
   logFile.flush();
   log_ok = true;
   slowFull = false;
-  Serial.printf("logging to %s\n", logName);
+  con.printf("logging to %s\n", logName);
+}
+
+// "# ..." line for a ground setting change, so the log shows when it happened
+void logNote(const char *fmt, ...) {
+  if (!log_ok) return;
+  char buf[96];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
+  va_end(ap);
+  if (n <= 0) return;
+  if (n > (int)sizeof buf - 2) n = sizeof buf - 2;
+  buf[n++] = '\n';
+  logBytes += logFile.write((const uint8_t *)buf, n);
+  logFile.flush();
 }
 
 // 1 Hz line before release: the newest ram record, flushed straight away
 void logSlow() {
   if (!log_ok || !ringCount || slowFull) return;
-  if (logBytes >= LOG_BYTES_MAX) { slowFull = true; Serial.println("1 Hz log full, flight log still saved"); return; }
+  if (logBytes >= LOG_BYTES_MAX) { slowFull = true; con.println("1 Hz log full, flight log still saved"); return; }
   char buf[256];
   int n = formatRec(ring[(ringHead + ringCap - 1) % ringCap], buf, sizeof buf);
   logBytes += logFile.write((const uint8_t *)buf, n);
@@ -707,15 +918,15 @@ void flushFlight() {
   }
   pendStart = ringHead;
   pendN = 0;
-  Serial.printf("log %s %lu flight records%s\n", log_ok ? "saved" : "LOST (no file)",
+  con.printf("log %s %lu flight records%s\n", log_ok ? "saved" : "LOST (no file)",
     (unsigned long)n0, droppedN ? " (ram buffer overflowed, some dropped)" : "");
 }
 
 void listLogs() {
   File root = LittleFS.open("/");
   for (File f = root.openNextFile(); f; f = root.openNextFile())
-    Serial.printf("%s %lu\n", f.name(), (unsigned long)f.size());
-  Serial.printf("used %lu of %lu bytes\n", (unsigned long)LittleFS.usedBytes(), (unsigned long)LittleFS.totalBytes());
+    con.printf("%s %lu\n", f.name(), (unsigned long)f.size());
+  con.printf("used %lu of %lu bytes\n", (unsigned long)LittleFS.usedBytes(), (unsigned long)LittleFS.totalBytes());
 }
 
 // d = newest log, d 3 = /log003.csv
@@ -732,13 +943,17 @@ void dumpLog(const char *arg) {
     }
   }
   File f = name[0] ? LittleFS.open(name, "r") : File();
-  if (!f) { Serial.println("ERR no such log"); return; }
-  for (uint32_t i = 0; f.available(); i++) {
-    Serial.write(f.read());
-    if ((i & 1023) == 0) esp_task_wdt_reset();
+  if (!f) { con.println("ERR no such log"); return; }
+  char buf[257];
+  while (f.available()) {
+    esp_task_wdt_reset();
+    size_t n = f.read((uint8_t *)buf, sizeof buf - 1);
+    if (!n) break;
+    buf[n] = 0;
+    con.out(buf, n);
   }
   f.close();
-  Serial.println("# end");
+  con.println("# end");
 }
 
 void eraseLogs() {
@@ -749,7 +964,7 @@ void eraseLogs() {
     if (LittleFS.exists(n)) LittleFS.remove(n);
     esp_task_wdt_reset();
   }
-  Serial.println("logs erased");
+  con.println("logs erased");
   logOpen();
 }
 
@@ -775,10 +990,11 @@ bool persistOk() {
 }
 
 void setMode(Mode m, uint32_t now) {
+  if (m == ARMED) btConsoleStop();
   mode = m;
   t_mode = now;
   savePersist();
-  Serial.println(MODE_NAME[m]);
+  con.println(MODE_NAME[m]);
 }
 
 // chute output. callable from loop() and from the esp_timer task, fires once
@@ -802,7 +1018,7 @@ void cutTether(uint32_t now) {
   digitalWrite(PIN_TETHER, HIGH);
   tetherOn = true;
   esp_timer_start_once(tmrTetherOff, (uint64_t)T_REL_PULSE_MS * 1000ULL);
-  Serial.printf("tether cut %d at %.1f m agl\n", relAttempt, agl);
+  con.printf("tether cut %d at %.1f m agl\n", relAttempt, agl);
 }
 
 // backup: runs on its own timer, so it fires even if loop() is stuck
@@ -829,6 +1045,7 @@ void release(uint32_t tRel, const char *why, uint32_t now) {
   t_rel = tRel;
   h_rel = lastAgl;
   h_est = h_rel;
+  windFreeze();
   startDrop(tRel);
   // vacuum fall is the fastest possible descent, so this always fires at or
   // above CHUTE_MIN_AGL. counted from the fall start, not from detection
@@ -841,21 +1058,39 @@ void release(uint32_t tRel, const char *why, uint32_t now) {
   esp_timer_start_once(tmrBackup, (uint64_t)(left ? left : 1) * 1000ULL);
   startFlightLog();
   setMode(GUIDED, now);   // also saves h_rel for a reboot
-  Serial.printf("release (%s) at %.1f m agl, backup chute %lu ms after release\n",
+  con.printf("release (%s) at %.1f m agl, backup chute %lu ms after release\n",
     why, h_rel, (unsigned long)total);
 }
 
 void enterChute(uint32_t now) {
   centerFins();
   setMode(CHUTE, now);
-  Serial.printf("chute: %s, h_est %.1f agl %.1f\n", CAUSE_NAME[chuteCause], h_est, agl);
+  con.printf("chute: %s, h_est %.1f agl %.1f\n", CAUSE_NAME[chuteCause], h_est, agl);
 }
 
 void runControl() {
+  FinMode fm = effectiveFinMode();
+  if (fm == FM_CENTERED) {
+    cmd = {0, 0, 0};
+    centerFins();
+    return;
+  }
+  ref = {{0.0f, 0.0f, 1.0f}};   // stabilize: straight down
+  if (fm == FM_GUIDE) {
+    GuidanceIn gi = {};
+    latlonToNE(tgt_lat, tgt_lon, pvt.lat * 1e-7, pvt.lon * 1e-7, gi.rel_n, gi.rel_e);
+    gi.vel_n = pvt.velN * 1e-3f; gi.vel_e = pvt.velE * 1e-3f; gi.vel_d = pvt.velD * 1e-3f;
+    gi.h_agl = isfinite(h_est) ? h_est : agl;   // drop estimate updates every tick, gps agl at 10 Hz
+    gi.h_chute = CHUTE_AGL;
+    gi.wind_n = windN; gi.wind_e = windE; gi.wind_valid = windValid;
+    gi.canopy_offset = canopyOffset;
+    GuidanceOut gout = guidanceUpdate(gi);
+    for (int i = 0; i < 3; i++) ref.nose_des[i] = gout.nose_des[i];
+  }
   if (st.valid) {
     uint32_t t0 = micros();
-    cmd = controlUpdate(st);     // <-- black box, update
-    if (micros() - t0 > 5000) Serial.println("WARN control overrun");
+    cmd = controlUpdate(st, ref);     // <-- black box, update
+    if (micros() - t0 > 5000) con.println("WARN control overrun");
     applyCmd(cmd);
   } else {
     centerFins();
@@ -894,7 +1129,7 @@ void tick(uint32_t now) {
       if (relAttempt == 0 ? relN >= RELEASE_CONFIRM_N
                           : relAttempt < REL_ATTEMPTS && now - t_cut >= T_REL_RETRY_MS) {
         if (st.valid) cutTether(now);
-        else if (!cutInhibitMsg) { cutInhibitMsg = true; Serial.println("tether cut held: imu not valid"); }
+        else if (!cutInhibitMsg) { cutInhibitMsg = true; con.println("tether cut held: imu not valid"); }
       }
       break;
 
@@ -930,9 +1165,16 @@ void tick(uint32_t now) {
 
 // ---------------- ground commands ----------------
 void help() {
-  Serial.println("t        show landing target\n"
+  con.println("t        show landing target\n"
                  "t here   mark current gps fix as landing target\n"
                  "t clear  back to hardcoded target\n"
+                 "f        fin mode for the fall (starts centered every power-on)\n"
+                 "f centered | f stabilize | f guide\n"
+                 "m        imu calibration status\n"
+                 "m save   save calibration (all four must read 3), loaded at every boot\n"
+                 "m clear  forget saved calibration\n"
+                 "go       launch check: hold unless it says GO\n"
+                 "drift on | drift off   guide aims upwind for drift under canopy (off every power-on)\n"
                  "g        gps and ground reference status\n"
                  "l        list logs\n"
                  "d [n]    dump newest log, or log n\n"
@@ -945,14 +1187,23 @@ bool onGround() { return mode == BOOT || mode == STANDBY || mode == LANDED; }
 void handleLine(char *s) {
   char *c = strtok(s, " \t");
   if (!c) return;
-  if (!onGround()) { Serial.println("ERR commands only in standby or landed"); return; }
+  if (!onGround()) { con.println("ERR commands only in standby or landed"); return; }
   char *a = strtok(NULL, " \t");
   if (!strcmp(c, "t")) {
     if (!a) printTarget();
     else if (!strcmp(a, "here")) markTarget();
     else if (!strcmp(a, "clear")) clearTarget();
-    else Serial.println("ERR t | t here | t clear");
+    else con.println("ERR t | t here | t clear");
   }
+  else if (!strcmp(c, "f")) { if (!a) printFinMode(); else setFinMode(a); }
+  else if (!strcmp(c, "m")) {
+    if (!a) printMagCal();
+    else if (!strcmp(a, "save")) saveMagCal();
+    else if (!strcmp(a, "clear")) clearMagCal();
+    else con.println("ERR m | m save | m clear");
+  }
+  else if (!strcmp(c, "go")) goCheck();
+  else if (!strcmp(c, "drift")) { if (!a) printFinMode(); else setCanopyOffset(a); }
   else if (!strcmp(c, "g")) printGps();
   else if (!strcmp(c, "l")) listLogs();
   else if (!strcmp(c, "d")) dumpLog(a);
@@ -960,17 +1211,33 @@ void handleLine(char *s) {
   else help();
 }
 
-void readSerial() {
-  while (Serial.available()) {
-    char ch = (char)Serial.read();
-    if (ch == '\r' || ch == '\n') {
-      line[line_len] = 0;
-      handleLine(line);
-      line_len = 0;
-    } else if (line_len < CMD_LEN - 1) {
-      line[line_len++] = ch;
-    }
+void feedLine(char ch) {
+  if (ch == '\r' || ch == '\n') {
+    line[line_len] = 0;
+    handleLine(line);
+    line_len = 0;
+  } else if (line_len < CMD_LEN - 1) {
+    line[line_len++] = ch;
   }
+}
+
+void readSerial() {
+  while (Serial.available()) feedLine((char)Serial.read());
+  while (btOn && bt.available()) feedLine((char)bt.read());
+}
+
+// bluetooth only on the ground. off for good once ARMED: no radio in flight
+void btConsoleStart() {
+  btOn = bt.begin(BT_NAME);
+  con.printf("bluetooth %s as %s\n", btOn ? "on" : "FAIL", BT_NAME);
+}
+
+void btConsoleStop() {
+  if (!btOn) return;
+  esp_task_wdt_reset();
+  btOn = false;
+  bt.end();
+  con.println("bluetooth off");
 }
 
 // ---------------- setup ----------------
@@ -982,7 +1249,7 @@ void recoverFromReset(uint32_t now) {
   h_rel = persist.h_rel;
   relAttempt = persist.relAttempt;
   Mode m = (Mode)persist.mode;
-  Serial.printf("RECOVERY from %s\n", MODE_NAME[m]);
+  con.printf("RECOVERY from %s\n", MODE_NAME[m]);
   switch (m) {
     case GUIDED:
     case CHUTE:  fireChute(CC_REBOOT); setMode(CHUTE, now); break;   // falling: chute now
@@ -1030,8 +1297,9 @@ void setup() {
   Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(100000);
   Wire.setTimeOut(10);   // a stuck imu mustn't hold up the loop
-  if (bno.begin()) { delay(1000); imu_ok = true; Serial.println("bno ok"); }
-  else Serial.println("bno FAIL");
+  if (bno.begin()) { delay(1000); imu_ok = true; con.println("bno ok"); }
+  else con.println("bno FAIL");
+  loadMagCal();
 
   gpsSerial.setRxBufferSize(1024);
   gpsSerial.begin(GPS_BAUD, SERIAL_8N1, PIN_GPSRX, PIN_GPSTX);
@@ -1041,12 +1309,15 @@ void setup() {
   printTarget();
   ringInit();
   logOpen();
+  logNote("# mag_cal,%s", magCalLoaded ? "loaded" : "not loaded");
 
   controlInit();
 
   if (!warm) setMode(STANDBY, millis());
+  // a reset in flight comes back in its flight mode: no radio then (RTC memory, not power-off)
+  if (mode == BOOT || mode == STANDBY) btConsoleStart();
   setupWatchdog();
-  Serial.println("ms,mode,roll,pitch,yaw,d_roll,d_pitch,d_yaw,f1,f2,f3,f4,lat,lon,hmsl,vz,vacc,sats,agl,drop,h_est,acc");
+  con.println("ms,mode,qw,qx,qy,qz,d_roll,d_pitch,d_yaw,f1,f2,f3,f4,lat,lon,hmsl,vz,vacc,sats,agl,drop,h_est,acc");
 }
 
 // ---------------- loop ----------------
@@ -1071,14 +1342,14 @@ void loop() {
 
   if (now - t_log >= 200) {
     t_log = now;
-    Serial.printf("%lu,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f",
-      now, (int)mode, st.roll*R2D, st.pitch*R2D, st.yaw*R2D,
+    con.printf("%lu,%d,%.4f,%.4f,%.4f,%.4f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f",
+      now, (int)mode, st.quat[0], st.quat[1], st.quat[2], st.quat[3],
       cmd.d_roll, cmd.d_pitch, cmd.d_yaw,
       fin[0], fin[1], fin[2], fin[3]);
     if (gpsFix)
-      Serial.printf(",%.6f,%.6f,%.1f", pvt.lat * 1e-7, pvt.lon * 1e-7, pvt.hMSL * 1e-3);
+      con.printf(",%.6f,%.6f,%.1f", pvt.lat * 1e-7, pvt.lon * 1e-7, pvt.hMSL * 1e-3);
     else
-      Serial.printf(",,,");
-    Serial.printf(",%.2f,%.1f,%u,%.1f,%.1f,%.1f,%.2f\n", vz, pvt.vAcc * 1e-3f, pvt.numSV, agl, drop, h_est, accMag);
+      con.printf(",,,");
+    con.printf(",%.2f,%.1f,%u,%.1f,%.1f,%.1f,%.2f\n", vz, pvt.vAcc * 1e-3f, pvt.numSV, agl, drop, h_est, accMag);
   }
 }
