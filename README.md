@@ -85,7 +85,7 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
 - *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
 
 **ARMED**: on the tether, climbing.
-- *Does:* fins centered. At AGL ≥ 500 m (`RELEASE_AGL`) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
+- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
 - *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
 
 **GUIDED**: falling, steering.
@@ -112,7 +112,7 @@ The chute fires at most once. Both nichrome outputs are switched off by their ow
 
 ### Ground commands
 
-Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` parachute wind offset, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
+Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` parachute wind offset, `ceiling [m]` cut altitude, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
 
 ## Control layer rules
 

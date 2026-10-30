@@ -36,7 +36,7 @@ Build: `pio run -e <env>`. Other branches (`sil`, `bench_test`) target the old s
 - The hardware layer (`dragon_flight.ino`) and the control layer (`control.cpp`) meet only through `control.h`.
 - State goes in as **radians**; fin commands come back as **degrees**. Attitude is a quaternion body → NED, body x = nose; guidance's command is `nose_des`, a NED unit vector.
 - Guidance (`guidance.cpp`) follows the same rules as `controlUpdate()`: pure, fast, no hardware.
-- Fin mode (`centered / stabilize / guide`) and the parachute wind offset live in RAM and reset to safe at power-on. Bluetooth runs only on the ground and is off for good from ARMED.
+- Fin mode (`centered / stabilize / guide`), the parachute wind offset and the ceiling (cut altitude) live in RAM and reset to safe at power-on (the ceiling also survives a reset via `Persist`). Bluetooth runs only on the ground and is off for good from ARMED.
 - `controlUpdate()` returns within 5 ms and never touches hardware: no `Serial`, `delay()` or pins.
 - The mixer lives in the hardware layer. The hardware layer clamps every command, NaN included, before and after the mixer.
 - `centerFins()` writes trim pulse widths directly, bypassing the mixer. It is the safe state.

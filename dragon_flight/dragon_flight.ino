@@ -66,8 +66,10 @@ const uint32_t T_GUIDE_MS     = 20000;   // hard cap on GUIDED
 const uint32_t T_CHUTE_MS     = 800;     // chute output HIGH time
 
 // tether cut. measure the nichrome burn time on the bench and set the pulse from it
-const float    RELEASE_AGL       = 500.0f;  // m, cut the tether at or above this (paper 500 +- 100)
-const int      RELEASE_CONFIRM_N = 3;       // gps fixes in a row above RELEASE_AGL
+const float    RELEASE_AGL       = 500.0f;  // m, default ceiling: cut the tether at or above this (paper 500 +- 100)
+const float    CEILING_MIN_AGL   = 200.0f;  // m, ceiling command limits. below: too little fall before the chute
+const float    CEILING_MAX_AGL   = 1609.0f; // m, one mile, the highest the team plans for
+const int      RELEASE_CONFIRM_N = 3;       // gps fixes in a row above the ceiling
 const uint32_t T_REL_PULSE_MS    = 500;     // tether nichrome on time
 const uint32_t T_REL_RETRY_MS    = 1500;    // no fall this long after a cut = cut again
 const int      REL_ATTEMPTS      = 2;       // then stay ARMED, still watching for a fall
@@ -106,6 +108,8 @@ const uint32_t T_LOG_TAIL_MS = 30000;
 const int      LOG_FILES_MAX = 100;
 const size_t   CMD_LEN       = 32;
 const char    *BT_NAME       = "DRAGON";
+const int      BT_WRITE_TRIES  = 3;    // a full bluetooth queue blocks up to 1 s per try
+const uint32_t DUMP_BT_PACE_MS = 25;   // per 256 B dump chunk: ~10 KB/s, about the measured link speed
 
 // gps: u-blox M8, UBX NAV-PVT only (no NMEA)
 const uint32_t GPS_BAUD       = 38400;
@@ -199,11 +203,13 @@ struct Persist {
   uint32_t magic;
   uint8_t  mode, groundValid, relAttempt;
   float    groundAlt, h_rel;
+  float    releaseAgl;         // ceiling set on the ground
   uint32_t check;
 };
 RTC_NOINIT_ATTR Persist persist;
 const uint32_t PERSIST_MAGIC = 0x464C5433;
 bool recovered = false;
+float releaseAgl = RELEASE_AGL;   // ceiling: ram, back to RELEASE_AGL at power-on, kept across resets
 void savePersist();   // used before its definition; pio doesn't auto-declare like the arduino ide
 void logNote(const char *fmt, ...);
 void btConsoleStop();
@@ -228,7 +234,12 @@ bool btOn = false;
 struct Console {
   void out(const char *s, size_t n) {
     Serial.print(s);
-    if (btOn && bt.hasClient()) bt.write((const uint8_t *)s, n);
+    if (!btOn || !bt.hasClient()) return;
+    // write() is all or nothing: 0 = the queue stayed full for 1 s. retry, don't drop it
+    for (int i = 0; i < BT_WRITE_TRIES; i++) {
+      esp_task_wdt_reset();
+      if (bt.write((const uint8_t *)s, n) == n) return;
+    }
   }
   void printf(const char *fmt, ...) {
     char buf[256];
@@ -701,6 +712,24 @@ void printFinMode() {
   con.printf(", parachute wind offset %s\n", canopyOffset ? "on" : "off");
 }
 
+void printCeiling() {
+  con.printf("ceiling %.0f m AGL (cut altitude)%s\n", releaseAgl, releaseAgl == RELEASE_AGL ? ", default" : "");
+}
+
+// "ceiling <m>": ram only, back to RELEASE_AGL every power-on
+void setCeiling(const char *a) {
+  char *e = nullptr;
+  float m = strtof(a, &e);
+  if (*e || !(m >= CEILING_MIN_AGL && m <= CEILING_MAX_AGL)) {
+    con.printf("ERR ceiling <m>, %.0f to %.0f m AGL\n", CEILING_MIN_AGL, CEILING_MAX_AGL);
+    return;
+  }
+  releaseAgl = m;
+  savePersist();   // a reset on the way up keeps it
+  printCeiling();
+  logNote("# ceiling,%.0f,%lu", releaseAgl, (unsigned long)millis());
+}
+
 void setCanopyOffset(const char *a) {
   if (!strcmp(a, "on")) canopyOffset = true;
   else if (!strcmp(a, "off")) canopyOffset = false;
@@ -799,6 +828,8 @@ void goCheck() {
   if (isfinite(dist)) con.printf("  target %.0f m away, bearing %.0f deg%s\n", dist, brg,
                                  dist > GO_TARGET_MAX_M ? "  CHECK: from another site?" : "");
   else con.println("  target distance unknown: no gps fix");
+  con.printf("  ceiling %.0f m AGL (cut altitude)\n", releaseAgl);
+  if (releaseAgl > RELEASE_AGL + 100.0f) con.println("  warning: ceiling above the paper's 500 +- 100 m: the backup chute timer fires early (notes, SIL R1)");
   if (isnan(SITE_ALT_MSL)) con.println("  warning: SITE_ALT_MSL not set");
   if (!tgt_marked && finMode != FM_GUIDE) con.println("  note: target not marked, only matters for guide");
   logNote("# go,%s%s", go ? "GO" : "NO-GO:", why);
@@ -983,6 +1014,7 @@ void dumpLog(const char *arg) {
     if (!n) break;
     buf[n] = 0;
     con.out(buf, n);
+    if (btOn && bt.hasClient()) delay(DUMP_BT_PACE_MS);   // keep bluetooth's queue from filling
   }
   f.close();
   con.println("# end");
@@ -1002,9 +1034,9 @@ void eraseLogs() {
 
 // ---------------- flight sequence ----------------
 uint32_t persistCheck(const Persist &p) {
-  uint32_t g, h; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4);
+  uint32_t g, h, c; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4); memcpy(&c, &p.releaseAgl, 4);
   return p.magic ^ ((uint32_t)p.mode << 8) ^ ((uint32_t)p.groundValid << 16) ^
-         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ 0xA5A5A5A5u;
+         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ (c * 5u) ^ 0xA5A5A5A5u;
 }
 
 void savePersist() {
@@ -1014,6 +1046,7 @@ void savePersist() {
   persist.relAttempt = relAttempt;
   persist.groundAlt = groundAlt;
   persist.h_rel = h_rel;
+  persist.releaseAgl = releaseAgl;
   persist.check = persistCheck(persist);
 }
 
@@ -1155,7 +1188,7 @@ void tick(uint32_t now) {
       if (fix) {   // brought back down without a release
         armN = (agl < 0.5f * ARM_AGL) ? armN + 1 : 0;
         if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); break; }
-        relN = (agl >= RELEASE_AGL) ? relN + 1 : 0;
+        relN = (agl >= releaseAgl) ? relN + 1 : 0;
       }
       // cut the tether at release height. no fall after a cut = cut again
       if (relAttempt == 0 ? relN >= RELEASE_CONFIRM_N
@@ -1207,6 +1240,7 @@ void help() {
                  "m save   save calibration (all four must read 3), loaded at every boot\n"
                  "m clear  forget saved calibration\n"
                  "go       launch check: hold unless it says GO\n"
+                 "ceiling [m]  show or set the cut altitude, m AGL (500 every power-on)\n"
                  "drift on | drift off   parachute wind offset: guide aims upwind for drift under the parachute (off every power-on)\n"
                  "g        gps and ground reference status\n"
                  "l        list logs\n"
@@ -1236,6 +1270,7 @@ void handleLine(char *s) {
     else con.println("ERR m | m save | m clear");
   }
   else if (!strcmp(c, "go")) goCheck();
+  else if (!strcmp(c, "ceiling")) { if (!a) printCeiling(); else setCeiling(a); }
   else if (!strcmp(c, "drift")) { if (!a) printFinMode(); else setCanopyOffset(a); }
   else if (!strcmp(c, "g")) printGps();
   else if (!strcmp(c, "l")) listLogs();
@@ -1281,6 +1316,7 @@ void recoverFromReset(uint32_t now) {
   groundAlt = persist.groundAlt;
   h_rel = persist.h_rel;
   relAttempt = persist.relAttempt;
+  if (persist.releaseAgl >= CEILING_MIN_AGL && persist.releaseAgl <= CEILING_MAX_AGL) releaseAgl = persist.releaseAgl;
   Mode m = (Mode)persist.mode;
   con.printf("RECOVERY from %s\n", MODE_NAME[m]);
   switch (m) {

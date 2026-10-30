@@ -73,7 +73,11 @@ Same commands and output as USB. After a disconnect, wait a few seconds before r
 
 ### Web dashboard (Linux)
 
-A browser page with live attitude and GPS, the GO / NO-GO banner, fin mode, parachute wind offset, target and IMU calibration buttons, and a console.
+A browser page with live attitude and GPS, the GO / NO-GO banner, fin mode, parachute wind offset, flight ceiling, target and IMU calibration buttons, a log list with view and download, and a console.
+
+Logs: **Refresh list**, then **View** (summary and notes), **Data .csv** (column names + rows, straight into MATLAB `readtable`) or **Notes**. About 11 KB/s, so a full flight log takes a minute or two. The bridge checks every download against the file size on the board and fetches again if Bluetooth dropped anything. Downloads hold the location: keep them out of git.
+
+Target: once one is set, **Mark here** and **Clear** grey out and **Set** becomes **Unset**; Unset clears it.
 
 1. Bluetooth on and `DRAGON` trusted (steps 1–2 above).
 2. `python3 webui/bridge.py` from the repo root, then open http://localhost:8765.
@@ -95,7 +99,7 @@ There is no arm command. Everything after power-on is automatic:
 |---|---|
 | 20 m (3 fixes) | Arms |
 | below 10 m (3 fixes) | Back to standby |
-| 500 m (3 fixes) | Cuts the tether, steers |
+| the ceiling, 500 m by default (3 fixes) | Cuts the tether, steers |
 | 100 m | Fires the chute |
 
 It arms whenever it sits 20 m above where it was powered on, for example carried up a hill or building.
@@ -124,6 +128,7 @@ Type the command and press Enter. They work only in boot, standby and landed.
 | `m` | IMU calibration status |
 | `m save` / `m clear` | Save IMU calibration (all four must read 3) / forget it |
 | `drift on` / `drift off` | Parachute wind offset for `guide`: aim upwind by the drift expected under the parachute. Off at every power-on |
+| `ceiling` / `ceiling 300` | Show / set the cut altitude, 200–1609 m AGL. Back to 500 m at every power-on; kept across a reset |
 | `go` | Launch check: `GO`, or `NO-GO:` and the reasons. Also prints the target's distance and bearing from here; with `guide`, a target over 2 km away is NO-GO |
 | `l` | List log files and flash use |
 | `d` | Print the newest log |

@@ -58,6 +58,16 @@ canvas { width: 210px; height: 210px; max-width: 100%; }
        font: 12.5px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
 #log .me { color: var(--accent); }
 #log .br { color: var(--warn); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td, th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+th { color: var(--dim); font-weight: 500; font-size: 12px; }
+td .row { margin: 0; }
+a.btn { font: inherit; border: 1px solid var(--line); background: var(--btn); color: var(--ink);
+        border-radius: 7px; padding: 4px 10px; text-decoration: none; display: inline-block; }
+a.btn:hover { border-color: var(--accent); }
+#logview { margin-top: 10px; font: 12.5px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-x: auto;
+           background: var(--bg); border-radius: 7px; padding: 10px; }
+.ok { color: var(--go); }
 </style>
 </head>
 <body>
@@ -117,13 +127,15 @@ canvas { width: 210px; height: 210px; max-width: 100%; }
       <button class="dr" data-cmd="drift off">off</button>
       <button class="dr" data-cmd="drift on">on</button>
     </div>
-    <div class="note">Both reset to centered / off at every power-on.</div>
+    <div class="row">flight ceiling <b id="ceil">-</b>
+      <input id="ceilin" placeholder="500" style="width:6em"> m AGL <button id="ceilset">Set</button></div>
+    <div class="note">The cut altitude, 200 to 1609 m. Fins, offset and ceiling reset to centered / off / 500 m at every power-on.</div>
   </section>
 
   <section>
     <h2>Landing target</h2>
     <div class="kv"><span>target</span><span id="tgt">-</span></div>
-    <div class="row"><button data-cmd="t here">Mark here</button><button data-cmd="t">Show</button>
+    <div class="row"><button id="tmark">Mark here</button><button data-cmd="t">Show</button>
       <button class="danger" id="tclear">Clear</button></div>
     <div class="row"><input id="lat" placeholder="lat 30.2849"><input id="lon" placeholder="lon -97.7341"><button id="tset">Set</button></div>
     <div class="note">Saved on the board; survives power-off.</div>
@@ -140,12 +152,23 @@ canvas { width: 210px; height: 210px; max-width: 100%; }
   </section>
 
   <section class="wide">
+    <h2>Logs on the board</h2>
+    <div class="row"><button id="logsref">Refresh list</button><span class="meta" id="logsused"></span>
+      <span class="meta" id="dlprog"></span>
+      <span style="flex:1"></span><button class="danger" id="xerase">Erase all logs</button></div>
+    <table><thead><tr><th>log</th><th>size</th><th>about</th><th></th></tr></thead><tbody id="logrows">
+      <tr><td colspan="4" class="meta">Refresh to list the logs.</td></tr></tbody></table>
+    <div id="logview" hidden></div>
+    <div class="note">Only in standby or landed. Bluetooth sends about 11 KB/s: a bench log takes seconds, a full flight log about a minute and a half.
+      Data .csv opens straight in MATLAB (<code>readtable</code>); notes hold target, fin mode, go checks. Logs hold your location: keep them out of git.</div>
+  </section>
+
+  <section class="wide">
     <h2>Console</h2>
     <pre id="log"></pre>
     <div class="row">
       <input class="cmd" id="cmd" placeholder="any command, Enter to send (? for help)">
-      <button data-cmd="l">List logs</button>
-      <button class="danger" id="xerase">Erase all logs</button>
+
     </div>
   </section>
 </main>
@@ -178,12 +201,58 @@ function confirmBtn(btn, label, cmdFn) {
 document.querySelectorAll("button[data-cmd]").forEach(b => b.addEventListener("click", () => send(b.dataset.cmd)));
 $("gobtn").addEventListener("click", () => send("go"));
 $("msave").addEventListener("click", () => send("m save"));
+// target: once set, Mark here / Clear / the inputs lock and Set becomes Unset
+let tgtMarked = false;
+function applyTarget() {
+  const on = connected;
+  $("tmark").disabled = !on || tgtMarked;
+  $("tclear").disabled = !on || tgtMarked;
+  $("lat").disabled = $("lon").disabled = !on || tgtMarked;
+  $("tset").disabled = !on;
+  $("tset").textContent = tgtMarked ? "Unset" : "Set";
+}
+$("tmark").addEventListener("click", () => send("t here"));
 $("tset").addEventListener("click", () => {
+  if (tgtMarked) { send("t clear"); return; }
   const la = $("lat").value.trim(), lo = $("lon").value.trim();
   if (la && lo) send(`t ${la} ${lo}`);
 });
+$("ceilset").addEventListener("click", () => { const v = $("ceilin").value.trim(); if (v) send("ceiling " + v); });
 confirmBtn($("tclear"), "Clear", () => "t clear");
 confirmBtn($("xerase"), "Erase all logs", () => "x");
+
+// logs: list, view, download (the bridge dumps the log over bluetooth and caches it)
+const kb = b => b >= 1e6 ? (b / 1e6).toFixed(2) + " MB" : (b / 1e3).toFixed(1) + " KB";
+async function refreshLogs() {
+  $("logrows").innerHTML = '<tr><td colspan="4" class="meta">asking the board...</td></tr>';
+  let r;
+  try { r = await fetch("/logs"); } catch (e) { r = null; }
+  const j = r ? await r.json() : {error: "bridge not reachable"};
+  if (!r || !r.ok) { $("logrows").innerHTML = `<tr><td colspan="4" class="meta">${j.error}</td></tr>`; return; }
+  $("logsused").textContent = j.total ? `${kb(j.used)} of ${kb(j.total)} used` : "";
+  if (!j.logs.length) { $("logrows").innerHTML = '<tr><td colspan="4" class="meta">no logs</td></tr>'; return; }
+  $("logrows").innerHTML = "";
+  for (const l of j.logs.slice().reverse()) {
+    const tr = document.createElement("tr");
+    const q = `n=${l.n}&size=${l.size}`;
+    tr.innerHTML = `<td>${l.name}</td><td>${kb(l.size)}</td><td class="meta">~${Math.max(1, Math.round(l.size / 11000))} s to fetch</td>
+      <td><div class="row"><button>View</button><a class="btn" href="/log?${q}&kind=data">Data .csv</a>
+      <a class="btn" href="/log?${q}&kind=notes">Notes</a></div></td>`;
+    tr.querySelector("button").addEventListener("click", () => viewLog(l, q));
+    $("logrows").appendChild(tr);
+  }
+}
+async function viewLog(l, q) {
+  const v = $("logview");
+  v.hidden = false; v.textContent = `fetching ${l.name}...`;
+  const r = await fetch(`/log?${q}&kind=view`);
+  const j = await r.json();
+  if (!r.ok) { v.textContent = j.error; return; }
+  const dur = j.t0 !== null ? `${j.t0.toFixed(1)} s to ${j.t1.toFixed(1)} s on the board clock` : "no rows";
+  v.textContent = `${l.name}: ${j.rows} rows, ${dur}\n\n` + (j.notes.length ? j.notes.join("\n") + "\n\n" : "") +
+    j.header + "\n" + j.head.join("\n") + (j.rows > 10 ? "\n...\n" + j.tail.join("\n") : "");
+}
+$("logsref").addEventListener("click", refreshLogs);
 $("cmd").addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.value.trim()) { send(e.target.value.trim()); e.target.value = ""; }
 });
@@ -218,8 +287,14 @@ function onReply(t) {
     document.querySelectorAll(".fm").forEach(b => b.classList.toggle("sel", b.dataset.cmd === "f " + m[1]));
   if ((m = t.match(/parachute wind offset (on|off)/)))
     document.querySelectorAll(".dr").forEach(b => b.classList.toggle("sel", b.dataset.cmd === "drift " + m[1]));
-  if ((m = t.match(/^target (\S+), (\S+) \((marked|hardcoded)\)/)))
-    $("tgt").textContent = m[3] === "marked" ? `${m[1]}, ${m[2]}` : "none (hardcoded 0, 0)";
+  if ((m = t.match(/^target (\S+), (\S+) \((marked|hardcoded)\)/))) {
+    tgtMarked = m[3] === "marked";
+    $("tgt").textContent = tgtMarked ? `${m[1]}, ${m[2]}` : "none (hardcoded 0, 0)";
+    if (tgtMarked) { $("lat").value = m[1]; $("lon").value = m[2]; } else { $("lat").value = $("lon").value = ""; }
+    applyTarget();
+  }
+  if ((m = t.match(/^ceiling (\d+) m AGL/))) $("ceil").textContent = m[1] + " m";
+  if (t.startsWith("logs erased")) refreshLogs();
   if ((m = t.match(/^cal sys (\d) gyro (\d) accel (\d) mag (\d).*saved offsets (loaded|not loaded)/))) {
     $("cal").textContent = `${m[1]} / ${m[2]} / ${m[3]} / ${m[4]}`;
     $("calsaved").textContent = m[5];
@@ -270,6 +345,7 @@ function setConn(on) {
   $("dot").classList.toggle("on", on);
   $("conn").textContent = on ? "connected" : "not connected";
   document.querySelectorAll("button, input").forEach(el => el.disabled = !on);
+  applyTarget();
 }
 
 drawBubble(null);
@@ -280,6 +356,7 @@ es.onmessage = e => {
   if (m.connected !== connected) setConn(m.connected);
   m.lines.forEach(onReply);
   if (m.status) onStatus(m.status, m.rate);
+  $("dlprog").textContent = m.dl ? `fetching log${String(m.dl.n).padStart(3, "0")}: ${kb(m.dl.bytes)} of ~${kb(m.dl.size)}` : "";
 };
 es.onerror = () => { setConn(false); $("conn").textContent = "bridge stopped"; };
 </script>
