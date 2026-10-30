@@ -3,3 +3,9 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+__pycache__/
+.scratch/
+# campaign results stay local (raw logs hold the test location)
+test/hil/test_campaign/results/
+# agent working docs, local only
+docs/agents/

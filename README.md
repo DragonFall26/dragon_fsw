@@ -4,14 +4,27 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 ## Files
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
-| `dragon_flight.ino` | Hardware layer: IMU, GPS, servos, fin mixer, mode state machine, logging |
-| `control.h` | Interface between the hardware and control layers |
-| `control.cpp` | LQR controller (placeholder gains) |
-| `calc_k.py` | Computes the LQR gain `K` on a laptop |
+| `dragon_flight/` | **The flight sketch**, everything the flight build needs |
+| `dragon_flight/dragon_flight.ino` | Hardware layer: IMU, GPS, servos, fin mixer, mode state machine, logging |
+| `dragon_flight/control.h`, `control.cpp` | Interface between the hardware and control layers / LQR controller (placeholder gains) |
+| `dragon_flight/guidance.h`, `guidance.cpp` | Guidance: where the nose should point to reach the target |
+| `dragon_flight/partitions.csv` | Flash layout: 1.5 MB app, 2.375 MB logs, no OTA slot |
+| `dragon_flight/calc_k.py` | Computes the LQR gain `K` on a laptop |
+| `test/unit/` | Laptop unit tests (guidance) |
+| `test/sil/` | Software-in-the-loop: the flight code against a simulated fall |
+| `test/hil/imu_servo_test/` | Bench sketch: tip the IMU and the fins follow |
+| `test/hil/test_campaign/` | Sensor test campaign from 2026-10-13: firmware, scripts. Results stay local |
+| `docs/` | Node parameters, SIL and FRR requirements, figures, diagrams |
+| `bt_term.py` | Bluetooth terminal for the flight sketch (Linux) |
+| `platformio.ini`, `pio/` | PlatformIO build setup. `pio/*.cpp` pull in the sketches, since PlatformIO can't build an `.ino` in a subfolder |
+| `.vscode/The_Code.py` | HrishikeshaRout-dev's 6-DOF Python sim (standalone study) |
+| `DRAGON_notes.md` | Every decision, bug and test result so far |
 
-## Branches
+## Old branches
+
+Both target the flight sketch from before the 2026-10-25 merge and aren't maintained. `test/sil/` replaces `sil`.
 
 | Branch | Adds |
 |---|---|
@@ -20,26 +33,130 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 
 ## Run
 
-**Gains:** `python3 calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `control.cpp`.
+**Gains:** `python3 dragon_flight/calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `dragon_flight/control.cpp`.
 
-**Flight code:** Arduino IDE, board **ESP32 Dev Module**. Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, TinyGPSPlus, ESP32Servo. The sketch folder must be named `dragon_flight/`. Close the serial monitor before flashing.
+**Building (PlatformIO):** each build target is an env in `platformio.ini`.
+
+| Env | Builds | Drives cutdowns? |
+|---|---|---|
+| `bench` (default) | `test/hil/imu_servo_test/`: tip the IMU, fins follow | No |
+| `flight` | `dragon_flight/`: `dragon_flight.ino` + `control.cpp` + `guidance.cpp` | **Yes** |
+| `campaign` | `test/hil/test_campaign/campaign.ino`: IMU and GPS tests | No, holds them LOW |
+
+```
+pio run -e flight              # build only
+pio run -e flight -t upload    # build and flash
+pio device monitor             # serial console, 115200 baud
+```
+
+A bare `pio run` or the VS Code upload button uses `bench`, so flashing the flight code always takes `-e flight`. Close the serial monitor before flashing. The first flash after the 2026-10-29 partition change reformats the log filesystem: pull old logs first.
+
+**Guidance unit test:** `g++ -std=c++17 -Wall -Idragon_flight test/unit/guidance_test.cpp dragon_flight/guidance.cpp -o /tmp/gt && /tmp/gt`
+
+**SIL:** `cd test/sil && make && ./build/sil` (scenarios: `./run.sh`).
+
+**Flight code without PlatformIO:** Arduino IDE, board **ESP32 Dev Module**: open `dragon_flight/dragon_flight.ino`. The IDE uses `dragon_flight/partitions.csv` from the sketch folder (the sketch is ~1.2 MB with Bluetooth, too big for the default layout). Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo.
+
+**GPS:** u-blox at 38400 baud. Ours is sold as a NEO-M8N but is an M10 (SPG 5.10), which accepts the M8 config messages. At boot the sketch sets it to GPS + Galileo + GLONASS + SBAS, UBX NAV-PVT only at 10 Hz, and saves that to the module. This restarts the satellite search, so expect a fresh fix to take a minute or more. The ground reference needs 2 minutes of unbroken good fix, then a 60 s average while sitting still in standby. Check progress with `g`.
+
+## Flight sequence
+
+`dragon_flight.ino` runs a state machine. The vehicle is always in exactly one mode, and each mode has its own rules for what it does and when it moves on. Numbers below are current values. The named constants at the top of the sketch are the source of truth.
+
+```
+STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
+   │                            ▲
+   └── fall before ground known ┘
+```
+
+### Terms
+
+- **MSL**: height above mean sea level. This is what the GPS reports.
+- **AGL**: height above the launch site, `GPS altitude − ground reference`.
+- **Ground reference**: the launch site's MSL altitude, measured in STANDBY.
+- **Free fall**: the raw accelerometer reads near 0, because nothing is holding the vehicle up. On the tether or on the ground it reads about 9.8 m/s². Detected as `|a| < 3 m/s²` (`FREEFALL_ACC`) for 300 ms (`FREEFALL_MS`). Only works for the first ~3 s of a drop. After that, drag pushes the reading back toward 1 g.
+- **velD / vz**: vertical speed measured by the GPS from Doppler shift, not by differencing altitude. Much less noisy.
+
+### Modes
+
+**STANDBY**: on the ground.
+- *Does:* fins centered, nothing fires. Builds the ground reference: 2 min of unbroken good fix (`GROUND_SETTLE_MS`), then a 60 s average of still fixes (`GROUND_AVG_MS`), then follows slow drift. If the average is more than 50 m (`SITE_TOL`) from `SITE_ALT_MSL`, it assumes it rebooted in the air and uses `SITE_ALT_MSL` instead.
+- *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
+
+**ARMED**: on the tether, climbing.
+- *Does:* fins centered. At AGL ≥ 500 m (`RELEASE_AGL`) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
+- *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
+
+**GUIDED**: falling, steering.
+- *Does:* drives the fins at 50 Hz as the fin mode says, and integrates velD to track how far it has dropped since release. Fin modes, set on the ground with `f`, back to `centered` at every power-on:
+  - `centered` (default): fins at trim, controller not called. For the first drop.
+  - `stabilize`: `controlUpdate()` holds the nose straight down.
+  - `guide`: guidance sets the nose direction (not written yet). Needs a valid IMU, magnetometer calibration loaded, a marked target and a GPS 3D fix; without them it flies as `stabilize`. `f` says what's missing.
+- *Leaves → CHUTE* at the first of:
+  1. Drop estimate: release height − drop ≤ 100 m (`CHUTE_AGL`), looking 0.3 s ahead (`GPS_LAG_S`) for GPS delay.
+  2. GPS altitude ≤ 100 m AGL, same look-ahead.
+  3. The backup timer (see below), capped at 20 s (`T_GUIDE_MS`).
+
+**CHUTE**: chute nichrome on for 0.8 s (`T_CHUTE_MS`), fins centered → **LANDED**.
+
+**LANDED**: writes the flight log to flash straight away (before touchdown, in case landing cuts power), then again 30 s later. Nothing moves or fires.
+
+### Chute safety layers
+
+1. **Drop estimate and GPS altitude** (GUIDED, above). The normal path.
+2. **Backup timer.** Started at release, runs on its own hardware timer (`esp_timer`), so it fires even if `loop()` freezes or GPS is lost. It waits for the time a fall *with no air resistance* takes to reach `CHUTE_MIN_AGL` (30 m). That's the fastest possible fall, so it can never fire too late. With drag it fires early: from 500 m, at roughly 180 m.
+3. **Watchdog and recovery.** If `loop()` stops checking in for 1 s (`WDT_MS`), the chip resets. The mode, ground reference, release height and cut count are kept in memory that survives a reset or brownout, but not a full power-off. Coming back in GUIDED or CHUTE fires the chute at once. ARMED keeps watching for a fall and keeps cutting. STANDBY and LANDED carry on.
+
+The chute fires at most once. Both nichrome outputs are switched off by their own timers, not by `loop()`. Both are driven LOW before anything else at boot.
+
+### Ground commands
+
+Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` canopy offset, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
 
 ## Control layer rules
 
-`controlUpdate()` takes the state in radians and returns fin commands in degrees. It must return within 5 ms and must not touch hardware (no `Serial`, `delay()` or pins). The hardware layer clamps its output.
+`controlUpdate(state, ref)` takes the state in radians and returns fin commands in degrees. It must return within 5 ms and must not touch hardware (no `Serial`, `delay()` or pins). The hardware layer clamps its output.
+
+- Attitude comes as a quaternion, body → NED, body x = nose. The hardware layer rotates the IMU's axes into body axes (`Q_BODY_TO_SENSOR`), so the controller never sees how the board is mounted.
+- `ref.nose_des` is where guidance wants the nose: a unit vector in NED, (0, 0, 1) = straight down. Roll about the nose is free (the body is symmetric).
+
+## Guidance
+
+`guidanceUpdate()` runs every tick in `guide` mode and sets `ref.nose_des`. It steers on the **predicted landing point**, not the current position:
+
+1. Height left to steer: `h_go = h − CHUTE_AGL`. Time left: `t_go = h_go / v_down`, with `v_down` floored at 10 m/s just after release.
+2. Where the chute would open with no more steering: position + horizontal velocity × `t_go`.
+3. Aim point: the target, or upwind of it by wind × time under canopy if `drift on`.
+4. Miss = aim − predicted point. Inside 5 m: straight down.
+5. **Tilt = atan(miss / `h_go`)** toward the miss, at most 5° (`GUIDE_TILT_MAX`). A weathervaning body falls along its nose, so tilt θ moves the landing point `h_go · tan θ` over the rest of the fall.
+
+How much side force the real vehicle gets per degree of tilt is still open (notes B32).
 
 ## Log
 
 The serial log is CSV at 115200 baud, 5 Hz:
-`millis, mode, roll, pitch, yaw, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt`
+`millis, mode, qw, qx, qy, qz, cmd_roll, cmd_pitch, cmd_yaw, fin1..fin4, lat, lon, alt, vz, vacc, sats, agl, drop, h_est, acc`
+
+The flash log columns are:
+`ms, mode, qw, qx, qy, qz, p, q, r, qbar, dt, valid, d_roll, d_pitch, d_yaw, f1, f2, f3, f4, flags, cause, lat, lon, alt, vz, vacc, sats, agl, drop, h_est, acc, wind_n, wind_e`
+
+`wind_n, wind_e` (m/s): the free balloon drifts with the wind, so while ARMED and before the first cut, the mean GPS north/east velocity over the last 20 s (`WIND_N` fixes) is the wind estimate. It freezes at release and stays in every record after that. Empty if fewer than 10 s of fixes (`WIND_MIN_N`) were collected.
+
+`qw..qz` is the attitude quaternion, body → NED, body x = nose (no Euler angles: they wrap nose-down). `p, q, r` are body rates. In MATLAB, the nose's tilt from straight down is `acosd(2*(qx.*qz - qw.*qy))`.
+
+`f1..f4` are the fin angles actually sent to the servos, after the mixer and the ±45° clamp (deg). `flags` adds up: 1 IMU valid, 2 GPS 3D fix, 4 a fin was clamped, 8 chute fired, 16 in free fall, 32 tether nichrome on, 64 fin mode stabilize, 128 fin mode guide (the mode in effect after the guide checks; neither = centered). Lines starting with `#` record ground changes as they happen: `# target,...` and `# fin_mode,<mode>,<ms>`. `cause` is why the chute fired: 0 not yet, 1 drop estimate, 2 GPS altitude, 3 backup timer, 4 reboot, 5 boot fall.
+
+`vz` is GPS doppler vertical speed (m/s, up positive), `vacc` the receiver's vertical accuracy estimate (m), `agl` height above the ground reference, `drop` metres fallen since release from integrated `vz`, `h_est` release height minus `drop`, `acc` raw accelerometer magnitude (m/s², ~0 in freefall).
+
+The flash log (`/logNNN.csv`, one file per boot) is 1 Hz before release and 50 Hz from 5 s before release to 30 s after the chute. The 50 Hz part lives in RAM until the chute fires, so a full power loss mid-fall loses it.
 
 ## Open issues
 
 1. **Unstable at high q̄.** `K` was designed in continuous time but runs at 50 Hz. Gusts late in the fall make roll diverge and pitch oscillate with the fins slamming ±45° (see the `sil` branch). Redesign `K` with a discrete LQR (dt = 0.02 s).
-2. **Gimbal lock.** Nose-down flight puts the BNO055's Euler pitch at −90°. Switch to quaternions or remount the IMU.
-3. **Timers are too long.** The fall takes about 13.5 s, but the timers add up to 23.8 s, so the chute would fire after impact. The chute needs a barometer trigger, and there's no barometer on board yet.
+2. **Euler wraparound.** The BNO055's +Z points out the nose, so nose-down flight puts Euler pitch at ±180°, where a small wobble reads as a ~355° jump (tilt test, 2026-10-29). Fix decided: quaternions (notes §2.10).
+3. **Not flight-tested.** Bench smoke test only. Nichrome burn times (`T_REL_PULSE_MS`, `T_CHUTE_MS`), the free-fall threshold and `GPS_LAG_S` are unmeasured.
 4. **q̄ is hard-coded to 0**, which turns off gain scheduling. q̄ ranges from about 430 to 1470 Pa during guided flight.
 5. **Terminal velocity doesn't match.** The fall calculation gives about 49 m/s; the paper's trim velocity is 35 m/s.
 6. **These values are guesses:** inertias, moment arms, `TRIM_US`, `US_PER_DEG` and `SV_DIR`.
-7. **Logs are lost after the drop.** They only go to serial. Log to onboard flash with LittleFS.
-8. **Undecided:** servo selection and the LoRa transmit policy.
+7. **Flight data is in RAM until the chute.** A full power loss mid-fall loses the 50 Hz flight log (the 1 Hz lines are already on flash).
+8. **`SITE_ALT_MSL` and the landing target** must be set before flying.
