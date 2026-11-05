@@ -35,7 +35,7 @@
 #define PIN_SV3   16
 #define PIN_SV4   17
 #define PIN_TETHER 14   // tether nichrome. GPIO14 may output PWM during boot, before this code runs (notes B11)
-#define PIN_PARA   13
+#define PIN_PARA   12
 
 const float DT      = 0.02f;
 const float FIN_LIM = 45.0f;
