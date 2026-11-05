@@ -18,6 +18,7 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 | `test/hil/test_campaign/` | Sensor test campaign from 2026-10-13: firmware, scripts. Results stay local |
 | `docs/` | Node parameters, SIL and FRR requirements, figures, diagrams |
 | `bt_term.py` | Bluetooth terminal for the flight sketch (Linux) |
+| `webui/` | Browser dashboard for the flight sketch: a laptop bridge to Bluetooth (`python3 webui/bridge.py`, then http://localhost:8765) |
 | `platformio.ini`, `pio/` | PlatformIO build setup. `pio/*.cpp` pull in the sketches, since PlatformIO can't build an `.ino` in a subfolder |
 | `.vscode/The_Code.py` | HrishikeshaRout-dev's 6-DOF Python sim (standalone study) |
 | `DRAGON_notes.md` | Every decision, bug and test result so far |
@@ -84,7 +85,7 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
 - *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
 
 **ARMED**: on the tether, climbing.
-- *Does:* fins centered. At AGL ≥ 500 m (`RELEASE_AGL`) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
+- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
 - *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
 
 **GUIDED**: falling, steering.
@@ -111,7 +112,7 @@ The chute fires at most once. Both nichrome outputs are switched off by their ow
 
 ### Ground commands
 
-Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` canopy offset, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
+Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` parachute wind offset, `ceiling [m]` cut altitude, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
 
 ## Control layer rules
 
@@ -126,7 +127,7 @@ Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `
 
 1. Height left to steer: `h_go = h − CHUTE_AGL`. Time left: `t_go = h_go / v_down`, with `v_down` floored at 10 m/s just after release.
 2. Where the chute would open with no more steering: position + horizontal velocity × `t_go`.
-3. Aim point: the target, or upwind of it by wind × time under canopy if `drift on`.
+3. Aim point: the target, or, with the parachute wind offset on (`drift on`), upwind of it by wind × time under the parachute.
 4. Miss = aim − predicted point. Inside 5 m: straight down.
 5. **Tilt = atan(miss / `h_go`)** toward the miss, at most 5° (`GUIDE_TILT_MAX`). A weathervaning body falls along its nose, so tilt θ moves the landing point `h_go · tan θ` over the rest of the fall.
 

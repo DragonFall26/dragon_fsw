@@ -25,6 +25,7 @@ DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), hung fr
 | `test/hil/test_campaign/` | 2026-10-13 sensor campaign. Uses NMEA + TinyGPS++, unlike the flight sketch. `results/` is gitignored | `campaign` |
 | `docs/` | Node parameters, SIL and FRR requirements, figures, diagrams. `docs/agents/` is gitignored | — |
 | `bt_term.py` | Bluetooth terminal for the flight sketch | — |
+| `webui/` | Browser dashboard: `bridge.py` holds the Bluetooth link, serves `index.html` on localhost:8765 | — |
 | `pio/*.cpp` | Wrappers that `#include` the sketches | — |
 | `.vscode/The_Code.py` | HrishikeshaRout-dev's sim. Standalone; its vehicle numbers don't match DRAGON (notes B28) | — |
 
@@ -35,7 +36,7 @@ Build: `pio run -e <env>`. Other branches (`sil`, `bench_test`) target the old s
 - The hardware layer (`dragon_flight.ino`) and the control layer (`control.cpp`) meet only through `control.h`.
 - State goes in as **radians**; fin commands come back as **degrees**. Attitude is a quaternion body → NED, body x = nose; guidance's command is `nose_des`, a NED unit vector.
 - Guidance (`guidance.cpp`) follows the same rules as `controlUpdate()`: pure, fast, no hardware.
-- Fin mode (`centered / stabilize / guide`) and the canopy offset live in RAM and reset to safe at power-on. Bluetooth runs only on the ground and is off for good from ARMED.
+- Fin mode (`centered / stabilize / guide`), the parachute wind offset and the ceiling (cut altitude) live in RAM and reset to safe at power-on (the ceiling also survives a reset via `Persist`). Bluetooth runs only on the ground and is off for good from ARMED.
 - `controlUpdate()` returns within 5 ms and never touches hardware: no `Serial`, `delay()` or pins.
 - The mixer lives in the hardware layer. The hardware layer clamps every command, NaN included, before and after the mixer.
 - `centerFins()` writes trim pulse widths directly, bypassing the mixer. It is the safe state.

@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DRAGON ground</title>
+<style>
+:root {
+  --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1f21; --dim: #6b6f75; --line: #dcdcd8;
+  --go: #1f8a4c; --nogo: #c23b2e; --warn: #b7791f; --accent: #2f5fb3; --btn: #eef0f3;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #15171a; --panel: #1e2125; --ink: #e6e6e3; --dim: #9aa0a6; --line: #33373c;
+          --go: #3fb871; --nogo: #e5604f; --warn: #e0a643; --accent: #7aa2ec; --btn: #2a2e33;
+          color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+main { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 14px;
+       grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+header { max-width: 1180px; margin: 0 auto; padding: 14px 16px 0; display: flex; gap: 18px;
+         align-items: baseline; flex-wrap: wrap; }
+h1 { font-size: 18px; margin: 0; letter-spacing: .04em; }
+.meta { color: var(--dim); font-variant-numeric: tabular-nums; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--nogo); margin-right: 6px; }
+.dot.on { background: var(--go); }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
+.wide { grid-column: 1 / -1; }
+#banner { border-radius: 8px; padding: 14px 16px; background: var(--btn); }
+#banner .big { font-size: 30px; font-weight: 700; letter-spacing: .04em; }
+#banner.go { background: color-mix(in srgb, var(--go) 18%, var(--panel)); }
+#banner.go .big { color: var(--go); }
+#banner.nogo { background: color-mix(in srgb, var(--nogo) 16%, var(--panel)); }
+#banner.nogo .big { color: var(--nogo); }
+#banner .why { margin-top: 4px; font-weight: 600; }
+#banner pre { margin: 8px 0 0; font: 12.5px/1.45 ui-monospace, monospace; color: var(--dim); white-space: pre-wrap; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+button { font: inherit; border: 1px solid var(--line); background: var(--btn); color: var(--ink);
+         border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.danger { color: var(--nogo); }
+button.armed { background: var(--nogo); color: #fff; border-color: var(--nogo); }
+button:disabled { opacity: .45; cursor: default; }
+input { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px;
+        background: var(--bg); color: var(--ink); width: 9.5em; }
+input.cmd { flex: 1; min-width: 8em; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-variant-numeric: tabular-nums; }
+.kv span:nth-child(odd) { color: var(--dim); }
+.bignum { font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.unit { color: var(--dim); font-size: 14px; margin-left: 4px; }
+.imu { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; }
+canvas { width: 210px; height: 210px; max-width: 100%; }
+.note { color: var(--dim); font-size: 12px; margin-top: 8px; }
+#log { height: 260px; overflow-y: auto; margin: 0; padding: 10px; background: var(--bg); border-radius: 7px;
+       font: 12.5px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
+#log .me { color: var(--accent); }
+#log .br { color: var(--warn); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+td, th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+th { color: var(--dim); font-weight: 500; font-size: 12px; }
+td .row { margin: 0; }
+a.btn { font: inherit; border: 1px solid var(--line); background: var(--btn); color: var(--ink);
+        border-radius: 7px; padding: 4px 10px; text-decoration: none; display: inline-block; }
+a.btn:hover { border-color: var(--accent); }
+#logview { margin-top: 10px; font: 12.5px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-x: auto;
+           background: var(--bg); border-radius: 7px; padding: 10px; }
+.ok { color: var(--go); }
+</style>
+</head>
+<body>
+<header>
+  <h1>DRAGON ground</h1>
+  <span class="meta"><span id="dot" class="dot"></span><span id="conn">connecting</span></span>
+  <span class="meta">mode <b id="mode">-</b></span>
+  <span class="meta">board <span id="ms">-</span> s</span>
+  <span class="meta">stream <span id="rate">-</span> Hz</span>
+</header>
+<main>
+  <section class="wide">
+    <h2>Launch check</h2>
+    <div id="banner"><div class="big" id="gobig">not run</div><div class="why" id="gowhy"></div><pre id="godet"></pre></div>
+    <div class="row"><button id="gobtn">Run go</button><span class="note">Read it aloud. Hold the launch unless it says GO.</span></div>
+  </section>
+
+  <section>
+    <h2>Attitude</h2>
+    <div class="imu">
+      <canvas id="bubble" width="420" height="420"></canvas>
+      <div>
+        <div><span class="bignum" id="tilt">-</span><span class="unit">deg from straight down</span></div>
+        <div class="kv" style="margin-top:8px">
+          <span>nose leans toward</span><span id="lean">-</span>
+          <span>spin about nose</span><span id="spin">-</span>
+          <span>accel |a|</span><span id="acc">-</span>
+          <span>quaternion</span><span id="quat">-</span>
+        </div>
+      </div>
+    </div>
+    <div class="note">Bubble: where the nose points, seen from above, north up, ring = 45 deg. Directions are vs magnetic north and wrong until the IMU is calibrated; tilt is not.</div>
+  </section>
+
+  <section>
+    <h2>GPS</h2>
+    <div class="kv">
+      <span>fix</span><span id="fix">-</span>
+      <span>satellites</span><span id="sats">-</span>
+      <span>altitude</span><span id="alt">-</span>
+      <span>vertical accuracy</span><span id="vacc">-</span>
+      <span>vertical speed</span><span id="vz">-</span>
+      <span>above ground</span><span id="agl">-</span>
+      <span>position</span><span id="pos">-</span>
+    </div>
+    <div class="row"><button data-cmd="g">GPS / arm status</button></div>
+  </section>
+
+  <section>
+    <h2>Fall setup</h2>
+    <div class="row">fins
+      <button class="fm" data-cmd="f centered">centered</button>
+      <button class="fm" data-cmd="f stabilize">stabilize</button>
+      <button class="fm" data-cmd="f guide">guide</button>
+    </div>
+    <div class="row">parachute wind offset
+      <button class="dr" data-cmd="drift off">off</button>
+      <button class="dr" data-cmd="drift on">on</button>
+    </div>
+    <div class="row">flight ceiling <b id="ceil">-</b>
+      <input id="ceilin" placeholder="500" style="width:6em"> m AGL <button id="ceilset">Set</button></div>
+    <div class="note">The cut altitude, 200 to 1609 m. Fins, offset and ceiling reset to centered / off / 500 m at every power-on.</div>
+  </section>
+
+  <section>
+    <h2>Landing target</h2>
+    <div class="kv"><span>target</span><span id="tgt">-</span></div>
+    <div class="row"><button id="tmark">Mark here</button><button data-cmd="t">Show</button>
+      <button class="danger" id="tclear">Clear</button></div>
+    <div class="row"><input id="lat" placeholder="lat 30.2849"><input id="lon" placeholder="lon -97.7341"><button id="tset">Set</button></div>
+    <div class="note">Saved on the board; survives power-off.</div>
+  </section>
+
+  <section>
+    <h2>IMU calibration</h2>
+    <div class="kv">
+      <span>sys / gyro / accel / mag</span><span id="cal">-</span>
+      <span>saved offsets</span><span id="calsaved">-</span>
+    </div>
+    <div class="row"><button data-cmd="m">Check</button><button id="msave">Save</button></div>
+    <div class="note">Figure 8 for mag, then hold still in about 6 orientations for accel. Save needs all four at 3.</div>
+  </section>
+
+  <section class="wide">
+    <h2>Logs on the board</h2>
+    <div class="row"><button id="logsref">Refresh list</button><span class="meta" id="logsused"></span>
+      <span class="meta" id="dlprog"></span>
+      <span style="flex:1"></span><button class="danger" id="xerase">Erase all logs</button></div>
+    <table><thead><tr><th>log</th><th>size</th><th>about</th><th></th></tr></thead><tbody id="logrows">
+      <tr><td colspan="4" class="meta">Refresh to list the logs.</td></tr></tbody></table>
+    <div id="logview" hidden></div>
+    <div class="note">Only in standby or landed. Bluetooth sends about 11 KB/s: a bench log takes seconds, a full flight log about a minute and a half.
+      Data .csv opens straight in MATLAB (<code>readtable</code>); notes hold target, fin mode, go checks. Logs hold your location: keep them out of git.</div>
+  </section>
+
+  <section class="wide">
+    <h2>Console</h2>
+    <pre id="log"></pre>
+    <div class="row">
+      <input class="cmd" id="cmd" placeholder="any command, Enter to send (? for help)">
+
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const MODES = {0: "boot", 1: "standby", 2: "guided", 3: "chute", 4: "landed", 5: "armed"};
+let connected = false;
+
+async function send(cmd) {
+  try {
+    const r = await fetch("/cmd", {method: "POST", headers: {"Content-Type": "application/json"},
+                                   body: JSON.stringify({cmd})});
+    if (!r.ok) logLine("[ui] not sent: not connected", "br");
+  } catch (e) { logLine("[ui] bridge not reachable", "br"); }
+}
+
+// two clicks within 3 s for anything that destroys something
+function confirmBtn(btn, label, cmdFn) {
+  let t = null;
+  btn.addEventListener("click", () => {
+    if (btn.classList.contains("armed")) {
+      clearTimeout(t); btn.classList.remove("armed"); btn.textContent = label; send(cmdFn());
+    } else {
+      btn.classList.add("armed"); btn.textContent = "Click again to confirm";
+      t = setTimeout(() => { btn.classList.remove("armed"); btn.textContent = label; }, 3000);
+    }
+  });
+}
+
+document.querySelectorAll("button[data-cmd]").forEach(b => b.addEventListener("click", () => send(b.dataset.cmd)));
+$("gobtn").addEventListener("click", () => send("go"));
+$("msave").addEventListener("click", () => send("m save"));
+// target: once set, Mark here / Clear / the inputs lock and Set becomes Unset
+let tgtMarked = false;
+function applyTarget() {
+  const on = connected;
+  $("tmark").disabled = !on || tgtMarked;
+  $("tclear").disabled = !on || tgtMarked;
+  $("lat").disabled = $("lon").disabled = !on || tgtMarked;
+  $("tset").disabled = !on;
+  $("tset").textContent = tgtMarked ? "Unset" : "Set";
+}
+// Mark here fills the boxes from the live gps position; Set sends it
+let lastStatus = null;
+$("tmark").addEventListener("click", () => {
+  if (!lastStatus || lastStatus.lat === null) { logLine("[ui] no gps fix yet, can't mark here", "br"); return; }
+  $("lat").value = lastStatus.lat.toFixed(7);
+  $("lon").value = lastStatus.lon.toFixed(7);
+});
+$("tset").addEventListener("click", () => {
+  if (tgtMarked) { send("t clear"); return; }
+  const la = $("lat").value.trim(), lo = $("lon").value.trim();
+  if (la && lo) send(`t ${la} ${lo}`);
+});
+$("ceilset").addEventListener("click", () => { const v = $("ceilin").value.trim(); if (v) send("ceiling " + v); });
+confirmBtn($("tclear"), "Clear", () => "t clear");
+confirmBtn($("xerase"), "Erase all logs", () => "x");
+
+// logs: list, view, download (the bridge dumps the log over bluetooth and caches it)
+const kb = b => b >= 1e6 ? (b / 1e6).toFixed(2) + " MB" : (b / 1e3).toFixed(1) + " KB";
+async function refreshLogs() {
+  $("logrows").innerHTML = '<tr><td colspan="4" class="meta">asking the board...</td></tr>';
+  let r;
+  try { r = await fetch("/logs"); } catch (e) { r = null; }
+  const j = r ? await r.json() : {error: "bridge not reachable"};
+  if (!r || !r.ok) { $("logrows").innerHTML = `<tr><td colspan="4" class="meta">${j.error}</td></tr>`; return; }
+  $("logsused").textContent = j.total ? `${kb(j.used)} of ${kb(j.total)} used` : "";
+  if (!j.logs.length) { $("logrows").innerHTML = '<tr><td colspan="4" class="meta">no logs</td></tr>'; return; }
+  $("logrows").innerHTML = "";
+  for (const l of j.logs.slice().reverse()) {
+    const tr = document.createElement("tr");
+    const q = `n=${l.n}&size=${l.size}`;
+    tr.innerHTML = `<td>${l.name}</td><td>${kb(l.size)}</td><td class="meta">~${Math.max(1, Math.round(l.size / 11000))} s to fetch</td>
+      <td><div class="row"><button>View</button><a class="btn" href="/log?${q}&kind=data">Data .csv</a>
+      <a class="btn" href="/log?${q}&kind=notes">Notes</a></div></td>`;
+    tr.querySelector("button").addEventListener("click", () => viewLog(l, q));
+    $("logrows").appendChild(tr);
+  }
+}
+async function viewLog(l, q) {
+  const v = $("logview");
+  v.hidden = false; v.textContent = `fetching ${l.name}...`;
+  const r = await fetch(`/log?${q}&kind=view`);
+  const j = await r.json();
+  if (!r.ok) { v.textContent = j.error; return; }
+  const dur = j.t0 !== null ? `${j.t0.toFixed(1)} s to ${j.t1.toFixed(1)} s on the board clock` : "no rows";
+  v.textContent = `${l.name}: ${j.rows} rows, ${dur}\n\n` + (j.notes.length ? j.notes.join("\n") + "\n\n" : "") +
+    j.header + "\n" + j.head.join("\n") + (j.rows > 10 ? "\n...\n" + j.tail.join("\n") : "");
+}
+$("logsref").addEventListener("click", refreshLogs);
+$("cmd").addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.value.trim()) { send(e.target.value.trim()); e.target.value = ""; }
+});
+
+function logLine(t, cls) {
+  const log = $("log"), stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  const s = document.createElement("span");
+  if (cls) s.className = cls;
+  s.textContent = t + "\n";
+  log.appendChild(s);
+  while (log.childNodes.length > 400) log.removeChild(log.firstChild);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+// replies drive the go banner, fin mode, target and calibration panels
+let goDetail = null;
+function onReply(t) {
+  logLine(t, t.startsWith("> ") ? "me" : t.startsWith("[bridge]") ? "br" : "");
+  if (goDetail !== null) {
+    if (t.startsWith("  ")) { goDetail.push(t.trim()); $("godet").textContent = goDetail.join("\n"); return; }
+    goDetail = null;
+  }
+  let m;
+  if ((m = t.match(/^(GO|NO-GO:)(.*)$/))) {
+    const go = m[1] === "GO";
+    $("banner").className = go ? "go" : "nogo";
+    $("gobig").textContent = go ? "GO" : "NO-GO";
+    $("gowhy").textContent = m[2].trim();
+    $("godet").textContent = ""; goDetail = [];
+  }
+  if ((m = t.match(/^fins (centered|stabilize|guide)/)))
+    document.querySelectorAll(".fm").forEach(b => b.classList.toggle("sel", b.dataset.cmd === "f " + m[1]));
+  if ((m = t.match(/parachute wind offset (on|off)/)))
+    document.querySelectorAll(".dr").forEach(b => b.classList.toggle("sel", b.dataset.cmd === "drift " + m[1]));
+  if ((m = t.match(/^target (\S+), (\S+) \((marked|hardcoded)\)/))) {
+    tgtMarked = m[3] === "marked";
+    $("tgt").textContent = tgtMarked ? `${m[1]}, ${m[2]}` : "none (hardcoded 0, 0)";
+    if (tgtMarked) { $("lat").value = m[1]; $("lon").value = m[2]; } else { $("lat").value = $("lon").value = ""; }
+    applyTarget();
+  }
+  if ((m = t.match(/^ceiling (\d+) m AGL/))) $("ceil").textContent = m[1] + " m";
+  if (t.startsWith("logs erased")) refreshLogs();
+  if ((m = t.match(/^cal sys (\d) gyro (\d) accel (\d) mag (\d).*saved offsets (loaded|not loaded)/))) {
+    $("cal").textContent = `${m[1]} / ${m[2]} / ${m[3]} / ${m[4]}`;
+    $("calsaved").textContent = m[5];
+  }
+  if (t === "bno calibration saved") $("calsaved").textContent = "loaded";
+}
+
+const fmt = (v, d, u) => v === null || v === undefined || Number.isNaN(v) ? "-" : v.toFixed(d) + (u || "");
+
+function drawBubble(s) {
+  const c = $("bubble"), g = c.getContext("2d"), W = c.width, R = W / 2 - 14;
+  const css = getComputedStyle(document.documentElement);
+  g.clearRect(0, 0, W, W);
+  g.strokeStyle = css.getPropertyValue("--line"); g.lineWidth = 2;
+  for (const r of [R, R * 2 / 3, R / 3]) { g.beginPath(); g.arc(W / 2, W / 2, r, 0, 7); g.stroke(); }
+  g.beginPath(); g.moveTo(W / 2, 14); g.lineTo(W / 2, W - 14); g.moveTo(14, W / 2); g.lineTo(W - 14, W / 2); g.stroke();
+  g.fillStyle = css.getPropertyValue("--dim"); g.font = "22px system-ui"; g.textAlign = "center";
+  g.fillText("N", W / 2, 34);
+  if (!s) return;
+  const k = Math.min(s.tilt, 45) / 45, a = s.lean * Math.PI / 180;
+  const x = W / 2 + k * R * Math.sin(a), y = W / 2 - k * R * Math.cos(a);
+  g.fillStyle = css.getPropertyValue("--accent");
+  g.beginPath(); g.arc(x, y, 16, 0, 7); g.fill();
+}
+
+function onStatus(s, rate) {
+  lastStatus = s;
+  $("mode").textContent = MODES[s.mode] || s.mode;
+  $("ms").textContent = (s.ms / 1000).toFixed(1);
+  $("rate").textContent = rate.toFixed(1);
+  $("tilt").textContent = s.tilt.toFixed(1);
+  $("lean").textContent = s.lean.toFixed(0) + " deg";
+  $("spin").textContent = s.spin.toFixed(0) + " deg";
+  $("acc").textContent = fmt(s.acc, 2, " m/s²");
+  $("quat").textContent = s.q.map(v => (v >= 0 ? "+" : "") + v.toFixed(3)).join(" ");
+  const fix = s.lat !== null;
+  $("fix").textContent = fix ? "3D" : "none";
+  $("sats").textContent = fmt(s.sats, 0);
+  $("alt").textContent = fix ? fmt(s.alt, 1, " m MSL") : "-";
+  $("vacc").textContent = fmt(s.vacc, 1, " m");
+  $("vz").textContent = fmt(s.vz, 2, " m/s");
+  $("agl").textContent = s.agl === null || Number.isNaN(s.agl) ? "no ground reference yet" : fmt(s.agl, 1, " m");
+  $("pos").textContent = fix ? `${s.lat.toFixed(6)}, ${s.lon.toFixed(6)}` : "-";
+  drawBubble(s);
+}
+
+function setConn(on) {
+  connected = on;
+  $("dot").classList.toggle("on", on);
+  $("conn").textContent = on ? "connected" : "not connected";
+  document.querySelectorAll("button, input").forEach(el => el.disabled = !on);
+  applyTarget();
+}
+
+drawBubble(null);
+setConn(false);
+const es = new EventSource("/events");
+es.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.connected !== connected) setConn(m.connected);
+  m.lines.forEach(onReply);
+  if (m.status) onStatus(m.status, m.rate);
+  $("dlprog").textContent = m.dl ? `fetching log${String(m.dl.n).padStart(3, "0")}: ${kb(m.dl.bytes)} of ~${kb(m.dl.size)}` : "";
+};
+es.onerror = () => { setConn(false); $("conn").textContent = "bridge stopped"; };
+</script>
+</body>
+</html>

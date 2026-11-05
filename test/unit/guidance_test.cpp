@@ -57,14 +57,14 @@ int main() {
     CHECK(std::isfinite(o.tilt) && fabsf(o.miss_e - 20) < 1e-3f, "vel_d 0: time to go uses the 10 m/s floor, no divide by 0"); }
 
   { GuidanceIn in = base(); in.wind_e = 5; in.wind_valid = true;   // wind blowing toward the east
-    CHECK(down(guidanceUpdate(in)), "canopy offset off (default): wind ignored, straight down");
+    CHECK(down(guidanceUpdate(in)), "parachute wind offset off (default): wind ignored, straight down");
     in.canopy_offset = true;
     GuidanceOut o = guidanceUpdate(in);
     // 100 m / 6 m/s under canopy = 16.7 s, drifts 83 m east: aim 83 m west
-    CHECK(o.nose_des[1] < 0, "canopy offset on, wind toward east: aims west (upwind)");
+    CHECK(o.nose_des[1] < 0, "parachute wind offset on, wind toward east: aims west (upwind)");
     CHECK(fabsf(o.miss_e + 5 * 100 / 6.0f) < 1e-2f, "aim point is wind x time under canopy upwind");
     in.wind_valid = false;
-    CHECK(down(guidanceUpdate(in)), "canopy offset on but no valid wind: straight down"); }
+    CHECK(down(guidanceUpdate(in)), "parachute wind offset on but no valid wind: straight down"); }
 
   { GuidanceIn in = base(); in.h_agl = 90; in.rel_e = -100;
     CHECK(down(guidanceUpdate(in)), "below the chute height: straight down"); }

@@ -66,8 +66,10 @@ const uint32_t T_GUIDE_MS     = 20000;   // hard cap on GUIDED
 const uint32_t T_CHUTE_MS     = 800;     // chute output HIGH time
 
 // tether cut. measure the nichrome burn time on the bench and set the pulse from it
-const float    RELEASE_AGL       = 500.0f;  // m, cut the tether at or above this (paper 500 +- 100)
-const int      RELEASE_CONFIRM_N = 3;       // gps fixes in a row above RELEASE_AGL
+const float    RELEASE_AGL       = 500.0f;  // m, default ceiling: cut the tether at or above this (paper 500 +- 100)
+const float    CEILING_MIN_AGL   = 200.0f;  // m, ceiling command limits. below: too little fall before the chute
+const float    CEILING_MAX_AGL   = 1609.0f; // m, one mile, the highest the team plans for
+const int      RELEASE_CONFIRM_N = 3;       // gps fixes in a row above the ceiling
 const uint32_t T_REL_PULSE_MS    = 500;     // tether nichrome on time
 const uint32_t T_REL_RETRY_MS    = 1500;    // no fall this long after a cut = cut again
 const int      REL_ATTEMPTS      = 2;       // then stay ARMED, still watching for a fall
@@ -87,6 +89,7 @@ const float    QUAT_NORM_TOL  = 0.05f;   // bno quaternion further than this fro
 const float Q_ENU_TO_NED[4]     = {0.0f, 0.70710678f, 0.70710678f, 0.0f};
 const float Q_BODY_TO_SENSOR[4] = {0.5f, -0.5f, -0.5f, -0.5f};
 const uint32_t WDT_MS         = 1000;    // loop() must check in this often or the chip resets
+const uint32_t WDT_GROUND_MS  = 3000;    // while bluetooth is on (ground only): a stalled bt write blocks up to 1 s
 
 // landing target. hardcoded default, "t here" on the ground overrides it
 // and the override survives reboots. "t clear" goes back to these.
@@ -100,12 +103,17 @@ const float  GO_TARGET_MAX_M = 2000.0f;   // go: guide refuses a target further 
 // so the control loop never waits on flash
 const uint32_t T_FLOG_MS     = 1000;
 const size_t   LOG_BYTES_MAX = 512 * 1024;   // cap for the 1 Hz lines only, flight data always gets written
-const size_t   RING_BYTES    = 96 * 1024;
+const size_t   RING_BYTES    = 96 * 1024;   // flight buffer, allocated once bluetooth is off
+const size_t   RING_GROUND_BYTES = 16 * 1024;   // while bluetooth is on: its stack mallocs every packet and asserts when it can't
+const size_t   RING_HEAP_SPARE   = 24 * 1024;   // always left free
 const uint32_t LOG_PRE_MS    = 5000;
 const uint32_t T_LOG_TAIL_MS = 30000;
 const int      LOG_FILES_MAX = 100;
 const size_t   CMD_LEN       = 32;
 const char    *BT_NAME       = "DRAGON";
+const int      BT_WRITE_TRIES  = 3;    // a full bluetooth queue blocks up to 1 s per try
+const uint32_t BT_RETRY_MS     = 20;   // wait before retrying a refused write
+const uint32_t DUMP_BT_PACE_MS = 5;    // per 256 B dump chunk, so a dump can't flood bluetooth's heap
 
 // gps: u-blox M8, UBX NAV-PVT only (no NMEA)
 const uint32_t GPS_BAUD       = 38400;
@@ -199,14 +207,17 @@ struct Persist {
   uint32_t magic;
   uint8_t  mode, groundValid, relAttempt;
   float    groundAlt, h_rel;
+  float    releaseAgl;         // ceiling set on the ground
   uint32_t check;
 };
 RTC_NOINIT_ATTR Persist persist;
 const uint32_t PERSIST_MAGIC = 0x464C5433;
 bool recovered = false;
+float releaseAgl = RELEASE_AGL;   // ceiling: ram, back to RELEASE_AGL at power-on, kept across resets
 void savePersist();   // used before its definition; pio doesn't auto-declare like the arduino ide
 void logNote(const char *fmt, ...);
 void btConsoleStop();
+void setWatchdog(uint32_t ms);
 
 double tgt_lat = TARGET_LAT, tgt_lon = TARGET_LON;
 bool   tgt_marked = false;
@@ -228,7 +239,13 @@ bool btOn = false;
 struct Console {
   void out(const char *s, size_t n) {
     Serial.print(s);
-    if (btOn && bt.hasClient()) bt.write((const uint8_t *)s, n);
+    if (!btOn || !bt.hasClient()) return;
+    // write() is all or nothing: 0 = the queue stayed full for 1 s. retry, don't drop it
+    for (int i = 0; i < BT_WRITE_TRIES; i++) {
+      esp_task_wdt_reset();
+      if (bt.write((const uint8_t *)s, n) == n) return;
+      delay(BT_RETRY_MS);   // 0 = no memory for the packet: let the queue drain
+    }
   }
   void printf(const char *fmt, ...) {
     char buf[256];
@@ -698,15 +715,33 @@ void printFinMode() {
     con.printf(" (flies as stabilize now:%s%s%s%s%s)", st.valid ? "" : " imu invalid",
                   magCalLoaded ? "" : " mag cal not loaded", tgt_marked ? "" : " target not marked",
                   gpsFix ? "" : " no 3d fix", velGood ? "" : " gps velocity bad");
-  con.printf(", canopy offset %s\n", canopyOffset ? "on" : "off");
+  con.printf(", parachute wind offset %s\n", canopyOffset ? "on" : "off");
+}
+
+void printCeiling() {
+  con.printf("ceiling %.0f m AGL (cut altitude)%s\n", releaseAgl, releaseAgl == RELEASE_AGL ? ", default" : "");
+}
+
+// "ceiling <m>": ram only, back to RELEASE_AGL every power-on
+void setCeiling(const char *a) {
+  char *e = nullptr;
+  float m = strtof(a, &e);
+  if (*e || !(m >= CEILING_MIN_AGL && m <= CEILING_MAX_AGL)) {
+    con.printf("ERR ceiling <m>, %.0f to %.0f m AGL\n", CEILING_MIN_AGL, CEILING_MAX_AGL);
+    return;
+  }
+  releaseAgl = m;
+  savePersist();   // a reset on the way up keeps it
+  printCeiling();
+  logNote("# ceiling,%.0f,%lu", releaseAgl, (unsigned long)millis());
 }
 
 void setCanopyOffset(const char *a) {
   if (!strcmp(a, "on")) canopyOffset = true;
   else if (!strcmp(a, "off")) canopyOffset = false;
   else { con.println("ERR drift | drift on | drift off"); return; }
-  con.printf("canopy offset %s\n", canopyOffset ? "on" : "off");
-  logNote("# canopy_offset,%s,%lu", canopyOffset ? "on" : "off", (unsigned long)millis());
+  con.printf("parachute wind offset %s\n", canopyOffset ? "on" : "off");
+  logNote("# parachute_wind_offset,%s,%lu", canopyOffset ? "on" : "off", (unsigned long)millis());
 }
 
 void setFinMode(const char *a) {
@@ -794,11 +829,13 @@ void goCheck() {
   if (n) why[n - 1] = 0;   // trailing comma
   bool go = !n;
   con.printf("%s%s\n", go ? "GO" : "NO-GO:", why);
-  con.printf("  fins %s, canopy offset %s, target %s, bluetooth turns off at arm\n",
+  con.printf("  fins %s, parachute wind offset %s, target %s, bluetooth turns off at arm\n",
              FIN_MODE_NAME[finMode], canopyOffset ? "on" : "off", tgt_marked ? "marked" : "hardcoded");
   if (isfinite(dist)) con.printf("  target %.0f m away, bearing %.0f deg%s\n", dist, brg,
                                  dist > GO_TARGET_MAX_M ? "  CHECK: from another site?" : "");
   else con.println("  target distance unknown: no gps fix");
+  con.printf("  ceiling %.0f m AGL (cut altitude)\n", releaseAgl);
+  if (releaseAgl > RELEASE_AGL + 100.0f) con.println("  warning: ceiling above the paper's 500 +- 100 m: the backup chute timer fires early (notes, SIL R1)");
   if (isnan(SITE_ALT_MSL)) con.println("  warning: SITE_ALT_MSL not set");
   if (!tgt_marked && finMode != FM_GUIDE) con.println("  note: target not marked, only matters for guide");
   logNote("# go,%s%s", go ? "GO" : "NO-GO:", why);
@@ -824,14 +861,28 @@ static inline int16_t sat16(float v) {
 }
 static inline float d16(int16_t v, float s) { return v == INT16_MIN ? NAN : v * s; }
 
-void ringInit() {
+// (re)allocates the ram ring, keeping its records. false = kept the old one
+bool ringAlloc(size_t want) {
+  if (flightLog) return false;   // pending indexes would break
   size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-  size_t want = RING_BYTES;
-  if (big < want + 24 * 1024) want = big > 40 * 1024 ? big - 24 * 1024 : 0;
-  ringCap = want / sizeof(LogRec);
-  if (ringCap) ring = (LogRec *)malloc(ringCap * sizeof(LogRec));
-  if (!ring) ringCap = 0;
-  con.printf("log ram buffer %lu recs (%.0f s at 50 Hz)\n", (unsigned long)ringCap, ringCap * DT);
+  if (big < want + RING_HEAP_SPARE) want = big > 2 * RING_HEAP_SPARE ? big - RING_HEAP_SPARE : 0;
+  uint32_t cap = want / sizeof(LogRec);
+  if (cap <= ringCap) return false;
+  LogRec *n = (LogRec *)malloc(cap * sizeof(LogRec));
+  if (!n) return false;
+  for (uint32_t i = 0; i < ringCount; i++) n[i] = ring[(ringHead + ringCap - ringCount + i) % ringCap];   // oldest first
+  free(ring);
+  ring = n;
+  ringHead = ringCount % cap;
+  ringCap = cap;
+  con.printf("log ram buffer %lu recs (%.0f s at 50 Hz), heap free %lu\n",
+             (unsigned long)ringCap, ringCap * DT, (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT));
+  return true;
+}
+
+// small while bluetooth runs (ground), full size otherwise: btConsoleStop grows it at ARMED
+void ringInit() {
+  ringAlloc((mode == BOOT || mode == STANDBY) ? RING_GROUND_BYTES : RING_BYTES);
 }
 
 void record(uint32_t now) {
@@ -983,6 +1034,7 @@ void dumpLog(const char *arg) {
     if (!n) break;
     buf[n] = 0;
     con.out(buf, n);
+    if (btOn && bt.hasClient()) delay(DUMP_BT_PACE_MS);
   }
   f.close();
   con.println("# end");
@@ -1002,9 +1054,9 @@ void eraseLogs() {
 
 // ---------------- flight sequence ----------------
 uint32_t persistCheck(const Persist &p) {
-  uint32_t g, h; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4);
+  uint32_t g, h, c; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4); memcpy(&c, &p.releaseAgl, 4);
   return p.magic ^ ((uint32_t)p.mode << 8) ^ ((uint32_t)p.groundValid << 16) ^
-         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ 0xA5A5A5A5u;
+         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ (c * 5u) ^ 0xA5A5A5A5u;
 }
 
 void savePersist() {
@@ -1014,6 +1066,7 @@ void savePersist() {
   persist.relAttempt = relAttempt;
   persist.groundAlt = groundAlt;
   persist.h_rel = h_rel;
+  persist.releaseAgl = releaseAgl;
   persist.check = persistCheck(persist);
 }
 
@@ -1155,7 +1208,7 @@ void tick(uint32_t now) {
       if (fix) {   // brought back down without a release
         armN = (agl < 0.5f * ARM_AGL) ? armN + 1 : 0;
         if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); break; }
-        relN = (agl >= RELEASE_AGL) ? relN + 1 : 0;
+        relN = (agl >= releaseAgl) ? relN + 1 : 0;
       }
       // cut the tether at release height. no fall after a cut = cut again
       if (relAttempt == 0 ? relN >= RELEASE_CONFIRM_N
@@ -1207,7 +1260,8 @@ void help() {
                  "m save   save calibration (all four must read 3), loaded at every boot\n"
                  "m clear  forget saved calibration\n"
                  "go       launch check: hold unless it says GO\n"
-                 "drift on | drift off   guide aims upwind for drift under canopy (off every power-on)\n"
+                 "ceiling [m]  show or set the cut altitude, m AGL (500 every power-on)\n"
+                 "drift on | drift off   parachute wind offset: guide aims upwind for drift under the parachute (off every power-on)\n"
                  "g        gps and ground reference status\n"
                  "l        list logs\n"
                  "d [n]    dump newest log, or log n\n"
@@ -1236,6 +1290,7 @@ void handleLine(char *s) {
     else con.println("ERR m | m save | m clear");
   }
   else if (!strcmp(c, "go")) goCheck();
+  else if (!strcmp(c, "ceiling")) { if (!a) printCeiling(); else setCeiling(a); }
   else if (!strcmp(c, "drift")) { if (!a) printFinMode(); else setCanopyOffset(a); }
   else if (!strcmp(c, "g")) printGps();
   else if (!strcmp(c, "l")) listLogs();
@@ -1262,7 +1317,8 @@ void readSerial() {
 // bluetooth only on the ground. off for good once ARMED: no radio in flight
 void btConsoleStart() {
   btOn = bt.begin(BT_NAME);
-  con.printf("bluetooth %s as %s\n", btOn ? "on" : "FAIL", BT_NAME);
+  con.printf("bluetooth %s as %s, heap free %lu\n", btOn ? "on" : "FAIL", BT_NAME,
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_8BIT));
 }
 
 void btConsoleStop() {
@@ -1270,7 +1326,9 @@ void btConsoleStop() {
   esp_task_wdt_reset();
   btOn = false;
   bt.end();
+  setWatchdog(WDT_MS);   // flight: back to the short watchdog
   con.println("bluetooth off");
+  if (!ringAlloc(RING_BYTES)) con.println("log ram buffer: could not grow, kept the ground one");
 }
 
 // ---------------- setup ----------------
@@ -1281,6 +1339,7 @@ void recoverFromReset(uint32_t now) {
   groundAlt = persist.groundAlt;
   h_rel = persist.h_rel;
   relAttempt = persist.relAttempt;
+  if (persist.releaseAgl >= CEILING_MIN_AGL && persist.releaseAgl <= CEILING_MAX_AGL) releaseAgl = persist.releaseAgl;
   Mode m = (Mode)persist.mode;
   con.printf("RECOVERY from %s\n", MODE_NAME[m]);
   switch (m) {
@@ -1292,16 +1351,22 @@ void recoverFromReset(uint32_t now) {
   }
 }
 
-void setupWatchdog() {
+// sets or updates the timeout
+void setWatchdog(uint32_t ms) {
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   esp_task_wdt_config_t cfg = {};
-  cfg.timeout_ms = WDT_MS;
+  cfg.timeout_ms = ms;
   cfg.idle_core_mask = 0;
   cfg.trigger_panic = true;
   if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
 #else
-  esp_task_wdt_init((WDT_MS + 999) / 1000, true);
+  esp_task_wdt_init((ms + 999) / 1000, true);
 #endif
+}
+
+// longer on the ground while bluetooth is on, WDT_MS from ARMED on (btConsoleStop)
+void setupWatchdog() {
+  setWatchdog(btOn ? WDT_GROUND_MS : WDT_MS);
   esp_task_wdt_add(NULL);
 }
 
