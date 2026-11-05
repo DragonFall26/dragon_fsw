@@ -1195,6 +1195,132 @@ void tick(uint32_t now) {
   record(now);
 }
 
+// ---------------- bench: fin actuation test (FRR 2) ----------------
+// STANDBY only. nothing moves until a command is typed, and any mode change
+// aborts and centers (finTestUpdate runs right after tick). flight paths
+// (GUIDED -> controlUpdate/applyCmd, centered at power-on) are untouched.
+//   s <fin> <deg>          one fin, 1-4, clamped to +-FIN_LIM
+//   s 0                    center all, stop any sweep
+//   sa <roll> <pitch> <yaw> body-axis command through applyCmd (mixer check)
+//   sweep <deg> [cycles]   fins one at a time: center, +deg, -deg, center
+const uint32_t SWEEP_HOLD_MS = 1000;
+const float    SWEEP_STEP[4] = {0, +1, -1, 0};   // x sweepDeg
+
+bool     finTestOn = false;   // fins are off trim because of a test command
+bool     sweepOn = false;
+float    sweepDeg = 0;
+int      sweepCycles = 0, sweepCycle = 0, sweepFin = 0, sweepStep = 0;
+uint32_t t_sweep = 0;
+
+float finClamp(float d) { return d > FIN_LIM ? FIN_LIM : (d < -FIN_LIM ? -FIN_LIM : d); }
+
+bool parseF(const char *s, float *v) {
+  if (!s) return false;
+  char *end;
+  *v = strtof(s, &end);
+  return end != s && *end == 0 && isfinite(*v);
+}
+
+// same scaling as applyCmd. returns the microseconds sent
+int finTestSet(int i, float deg) {
+  int us = TRIM_US[i] + (int)(SV_DIR[i] * deg * US_PER_DEG);
+  fin[i] = deg;
+  sv[i].writeMicroseconds(us);
+  return us;
+}
+
+void finTestStop(const char *why) {
+  if (sweepOn) {
+    con.printf("sweep %s in cycle %d of %d\n", why, sweepCycle + 1, sweepCycles);
+    logNote("# sweep_end,%s,%d,%d,%lu", why, sweepCycle, sweepCycles, (unsigned long)millis());
+  }
+  sweepOn = false;
+  finTestOn = false;
+  centerFins();
+}
+
+void sweepStepNow(uint32_t now) {
+  float deg = SWEEP_STEP[sweepStep] * sweepDeg;
+  int us = finTestSet(sweepFin, deg);
+  t_sweep = now;
+  con.printf("sweep cycle %d/%d fin %d %+.1f deg %d us %lu ms\n",
+    sweepCycle + 1, sweepCycles, sweepFin + 1, deg, us, (unsigned long)now);
+}
+
+// from loop(), right after tick()
+void finTestUpdate(uint32_t now) {
+  if (!finTestOn) return;
+  if (mode != STANDBY) { finTestStop("aborted"); con.println("fin test aborted: left standby, fins centered"); return; }
+  if (!sweepOn || now - t_sweep < SWEEP_HOLD_MS) return;
+  if (++sweepStep >= 4) {
+    sweepStep = 0;
+    if (++sweepFin >= 4) {
+      sweepFin = 0;
+      if (++sweepCycle >= sweepCycles) {
+        con.printf("sweep done, %d cycles\n", sweepCycles);
+        logNote("# sweep_end,done,%d,%d,%lu", sweepCycles, sweepCycles, (unsigned long)now);
+        sweepOn = false;
+        finTestStop("done");
+        return;
+      }
+    }
+  }
+  sweepStepNow(now);
+}
+
+bool finTestAllowed() {
+  if (mode == STANDBY) return true;
+  con.println("ERR fin test only in standby");
+  return false;
+}
+
+void cmdServo(char *a, char *b) {
+  if (!finTestAllowed()) return;
+  if (a && !strcmp(a, "0")) { finTestStop("stopped"); con.println("fins centered"); return; }
+  int f = a ? atoi(a) : 0;
+  float want;
+  if (f < 1 || f > 4 || !parseF(b, &want)) { con.println("ERR s <fin 1-4> <deg> | s 0"); return; }
+  if (sweepOn) finTestStop("stopped");   // a manual command takes over
+  float deg = finClamp(want);
+  int us = finTestSet(f - 1, deg);
+  finTestOn = true;
+  con.printf("fin %d %+.1f deg%s -> %d us\n", f, deg, deg != want ? " (clamped)" : "", us);
+}
+
+void cmdServoAxes(char *r, char *p, char *y) {
+  if (!finTestAllowed()) return;
+  float v[3];
+  if (!parseF(r, &v[0]) || !parseF(p, &v[1]) || !parseF(y, &v[2])) {
+    con.println("ERR sa <roll> <pitch> <yaw>, deg");
+    return;
+  }
+  if (sweepOn) finTestStop("stopped");
+  ControlCmd c = {v[0], v[1], v[2]};
+  applyCmd(c);
+  cmd = c;   // so the log shows the command
+  finTestOn = true;
+  for (int i = 0; i < 4; i++)
+    con.printf("fin %d %+.1f deg -> %d us\n", i + 1, fin[i], TRIM_US[i] + (int)(SV_DIR[i] * fin[i] * US_PER_DEG));
+  if (finSat) con.println("(clamped to FIN_LIM)");
+}
+
+void cmdSweep(char *a, char *b) {
+  if (!finTestAllowed()) return;
+  float deg;
+  int n = b ? atoi(b) : 5;
+  if (!parseF(a, &deg) || deg <= 0 || n < 1) { con.println("ERR sweep <deg> [cycles]"); return; }
+  if (deg > FIN_LIM) { deg = FIN_LIM; con.printf("clamped to %.0f deg\n", FIN_LIM); }
+  if (sweepOn) finTestStop("restarted");
+  sweepDeg = deg;
+  sweepCycles = n;
+  sweepCycle = sweepFin = sweepStep = 0;
+  sweepOn = finTestOn = true;
+  con.printf("sweep %.1f deg x %d cycles, fins 1-4 one at a time, %lu ms per step (%lu s). s 0 stops\n",
+    deg, n, (unsigned long)SWEEP_HOLD_MS, (unsigned long)(16 * SWEEP_HOLD_MS * n / 1000));
+  logNote("# sweep_start,%.1f,%d,%lu", deg, n, (unsigned long)millis());
+  sweepStepNow(millis());
+}
+
 // ---------------- ground commands ----------------
 void help() {
   con.println("t        show landing target\n"
@@ -1211,7 +1337,12 @@ void help() {
                  "g        gps and ground reference status\n"
                  "l        list logs\n"
                  "d [n]    dump newest log, or log n\n"
-                 "x        erase all logs");
+                 "x        erase all logs\n"
+                 "fin test, standby only (any mode change centers):\n"
+                 "s <fin> <deg>          move fin 1-4, clamped to +-45, prints us\n"
+                 "s 0                    center all fins, stop sweep\n"
+                 "sa <roll> <pitch> <yaw>  body-axis command through the mixer\n"
+                 "sweep <deg> [cycles]   each fin center/+deg/-deg/center, 1 s steps, default 5 cycles");
 }
 
 // flash and serial work blocks, so ground modes only
@@ -1241,6 +1372,9 @@ void handleLine(char *s) {
   else if (!strcmp(c, "l")) listLogs();
   else if (!strcmp(c, "d")) dumpLog(a);
   else if (!strcmp(c, "x")) eraseLogs();
+  else if (!strcmp(c, "s"))     cmdServo(a, strtok(NULL, " \t"));                  // fin test (FRR 2)
+  else if (!strcmp(c, "sa"))    { char *p = strtok(NULL, " \t"); cmdServoAxes(a, p, strtok(NULL, " \t")); }
+  else if (!strcmp(c, "sweep")) cmdSweep(a, strtok(NULL, " \t"));
   else help();
 }
 
@@ -1367,6 +1501,7 @@ void loop() {
     t_ctrl = now;
     tick(now);
   }
+  finTestUpdate(now);   // bench fin test, after tick so a mode change centers the same cycle
 
   if (!flightLog && now - t_flog >= T_FLOG_MS) {
     t_flog = now;
