@@ -1321,6 +1321,78 @@ void cmdSweep(char *a, char *b) {
   sweepStepNow(millis());
 }
 
+// ---------------- bench: imu orientation test (FRR 3) ----------------
+// read only, ground modes. nothing moves or fires.
+//   att            one reading
+//   att on | off   stream at 5 Hz (stops itself on leaving the ground modes)
+//   att zero       reference pose: "rel" = rotation since then about body x/y/z,
+//                  right-hand rule, no gimbal lock. rotate 90 about one axis -> that one reads +-90
+// body x = nose, y/z across (control.h). rpy = zyx euler of body -> NED: breaks down
+// nose-down (pitch -90), so nose tilt from straight down + its azimuth are printed too.
+const float ATT_R2D = 57.2957795f;
+bool onGround();   // defined with the ground commands below
+
+bool     attOn = false, attZeroed = false;
+float    attQ0[4] = {1, 0, 0, 0};
+uint32_t t_att = 0;
+
+void printAtt() {
+  if (!imu_ok) { con.println("ERR no imu"); return; }
+  if (!st.valid) { con.println("att imu not valid (frozen, bad read or unplugged)"); return; }
+  const float *q = st.quat;   // w x y z, body -> NED
+  float w = q[0], x = q[1], y = q[2], z = q[3];
+  float sp = 2 * (w * y - z * x);
+  float roll  = atan2f(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * ATT_R2D;
+  float pitch = asinf(sp > 1 ? 1 : (sp < -1 ? -1 : sp)) * ATT_R2D;
+  float yaw   = atan2f(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * ATT_R2D;
+  // nose (body x) in NED
+  float nN = 1 - 2 * (y * y + z * z), nE = 2 * (x * y + w * z), nD = 2 * (x * z - w * y);
+  float tilt = acosf(nD > 1 ? 1 : (nD < -1 ? -1 : nD)) * ATT_R2D;   // 0 = straight down
+  float az = atan2f(nE, nN) * ATT_R2D;                               // where the nose leans, 0 = north
+  // rotation since att zero, body frame: q_rel = conj(q0) * q
+  float rel[3] = {NAN, NAN, NAN};
+  if (attZeroed) {
+    float c0[4] = {attQ0[0], -attQ0[1], -attQ0[2], -attQ0[3]}, qr[4];
+    quatMul(c0, q, qr);
+    if (qr[0] < 0) for (int i = 0; i < 4; i++) qr[i] = -qr[i];   // shortest way round
+    float vn = sqrtf(qr[1] * qr[1] + qr[2] * qr[2] + qr[3] * qr[3]);
+    float ang = 2 * atan2f(vn, qr[0]) * ATT_R2D;
+    for (int i = 0; i < 3; i++) rel[i] = vn > 1e-6f ? ang * qr[i + 1] / vn : 0;
+  }
+  // accel in body axes (sensor -> body as in readState). the axis pointing up reads ~+9.8
+  imu::Vector<3> a = bno.getVector(Adafruit_BNO055::VECTOR_ACCELEROMETER);
+  uint8_t cs, cg, ca, cm;
+  bno.getCalibration(&cs, &cg, &ca, &cm);
+  con.printf("att rpy %+6.1f %+6.1f %+6.1f | nose tilt %5.1f az %+6.1f | rel x %+6.1f y %+6.1f z %+6.1f"
+             " | gyro p %+6.1f q %+6.1f r %+6.1f dps | acc x %+5.2f y %+5.2f z %+5.2f | cal %u%u%u%u\n",
+    roll, pitch, yaw, tilt, az, rel[0], rel[1], rel[2],
+    st.p * ATT_R2D, st.q * ATT_R2D, st.r * ATT_R2D, (float)a.z(), (float)a.x(), (float)a.y(), cs, cg, ca, cm);
+}
+
+void cmdAtt(char *a) {
+  if (!a) { printAtt(); return; }
+  if (!strcmp(a, "on"))  { attOn = true; t_att = 0; con.println("att streaming, att off stops"); return; }
+  if (!strcmp(a, "off")) { attOn = false; con.println("att off"); return; }
+  if (!strcmp(a, "zero")) {
+    if (!st.valid) { con.println("ERR imu not valid"); return; }
+    for (int i = 0; i < 4; i++) attQ0[i] = st.quat[i];
+    attZeroed = true;
+    con.println("att zeroed: rel = rotation since this pose");
+    logNote("# att_zero,%.4f,%.4f,%.4f,%.4f,%lu", attQ0[0], attQ0[1], attQ0[2], attQ0[3], (unsigned long)millis());
+    return;
+  }
+  con.println("ERR att | att on | att off | att zero");
+}
+
+// from loop()
+void attUpdate(uint32_t now) {
+  if (!attOn) return;
+  if (!onGround()) { attOn = false; return; }
+  if (now - t_att < 200) return;
+  t_att = now;
+  printAtt();
+}
+
 // ---------------- ground commands ----------------
 void help() {
   con.println("t        show landing target\n"
@@ -1342,7 +1414,11 @@ void help() {
                  "s <fin> <deg>          move fin 1-4, clamped to +-45, prints us\n"
                  "s 0                    center all fins, stop sweep\n"
                  "sa <roll> <pitch> <yaw>  body-axis command through the mixer\n"
-                 "sweep <deg> [cycles]   each fin center/+deg/-deg/center, 1 s steps, default 5 cycles");
+                 "sweep <deg> [cycles]   each fin center/+deg/-deg/center, 1 s steps, default 5 cycles\n"
+                 "imu orientation test (read only):\n"
+                 "att                    attitude: rpy, nose tilt, rel since zero, gyro, accel, cal\n"
+                 "att on | att off       stream it at 5 Hz\n"
+                 "att zero               reference pose for rel x/y/z");
 }
 
 // flash and serial work blocks, so ground modes only
@@ -1375,6 +1451,7 @@ void handleLine(char *s) {
   else if (!strcmp(c, "s"))     cmdServo(a, strtok(NULL, " \t"));                  // fin test (FRR 2)
   else if (!strcmp(c, "sa"))    { char *p = strtok(NULL, " \t"); cmdServoAxes(a, p, strtok(NULL, " \t")); }
   else if (!strcmp(c, "sweep")) cmdSweep(a, strtok(NULL, " \t"));
+  else if (!strcmp(c, "att"))   cmdAtt(a);                                         // imu test (FRR 3)
   else help();
 }
 
@@ -1502,6 +1579,7 @@ void loop() {
     tick(now);
   }
   finTestUpdate(now);   // bench fin test, after tick so a mode change centers the same cycle
+  attUpdate(now);       // bench imu test stream
 
   if (!flightLog && now - t_flog >= T_FLOG_MS) {
     t_flog = now;
