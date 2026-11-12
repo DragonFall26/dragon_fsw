@@ -34,8 +34,10 @@ struct Opts {
   double r0 = 3, p0 = 2, y0 = 2; // deg from nose-down trim
   int flip = -1;                 // servo whose real direction is reversed
   bool imu_fail = false;
+  bool mag_cal = false;          // boot with bno offsets saved, so f guide can steer
   double kick_t = -1, kick_p = 0, kick_q = 0, kick_r = 0;   // s after release, deg/s
   std::string out = "out/default";
+  std::vector<std::string> cmds;   // typed on usb right after setup(), e.g. "ceiling 700"
 };
 
 Opts O;
@@ -62,8 +64,9 @@ float  prev_r = 0, prev_y = 0;
 void usage() {
   printf("usage: sil [--mount ideal|body|nose-level] [--release S] [--wind N,E]\n"
          "           [--tmax S] [--tau S] [--rate DEG/S] [--alt M] [--init R,P,Y]\n"
-         "           [--flip-servo 0-3] [--imu-fail] [--kick T,P,Q,R] [--out DIR]\n"
-         "           [--gps-lag S] [--gps-tau S] [--gps-off] [--seed N]\n");
+         "           [--flip-servo 0-3] [--imu-fail] [--mag-cal] [--kick T,P,Q,R] [--out DIR]\n"
+         "           [--gps-lag S] [--gps-tau S] [--gps-off] [--seed N]\n"
+         "           [--cmd \"LINE\"]...   ground command typed after setup(), repeatable\n");
 }
 
 bool parse(int argc, char **argv) {
@@ -83,8 +86,10 @@ bool parse(int argc, char **argv) {
     else if (a == "--init")       sscanf(val(), "%lf,%lf,%lf", &O.r0, &O.p0, &O.y0);
     else if (a == "--flip-servo") O.flip = atoi(val());
     else if (a == "--imu-fail")   O.imu_fail = true;
+    else if (a == "--mag-cal")    O.mag_cal = true;
     else if (a == "--kick")       sscanf(val(), "%lf,%lf,%lf,%lf", &O.kick_t, &O.kick_p, &O.kick_q, &O.kick_r);
     else if (a == "--out")        O.out = val();
+    else if (a == "--cmd")        O.cmds.push_back(val());
     else if (a == "--gps-lag")    sil::gps_p.lag_s = atof(val());
     else if (a == "--gps-off")    sil::gps_p.off = true;
     else if (a == "--seed")       sil::gps_p.seed = (unsigned)atoi(val());
@@ -153,11 +158,12 @@ void record(double t) {
 }
 
 void summary() {
-  printf("scenario  mount=%s wind=%.1f,%.1f tau=%.3f rate=%.0f flip=%d imu_fail=%d seed=%u\n",
-         O.mount.c_str(), O.wind_n, O.wind_e, O.tau, O.rate, O.flip, (int)O.imu_fail, sil::gps_p.seed);
+  printf("scenario  mount=%s wind=%.1f,%.1f tau=%.3f rate=%.0f flip=%d imu_fail=%d mag_cal=%d seed=%u\n",
+         O.mount.c_str(), O.wind_n, O.wind_e, O.tau, O.rate, O.flip, (int)O.imu_fail, (int)O.mag_cal, sil::gps_p.seed);
   if (O.release >= 0) printf("          release on a timer, +%.1f s after setup (V1 style)\n", O.release);
   else printf("          launch %.0f s, ascent %.1f m/s, tether burn %.2f s, gps lag %.2f s\n",
               O.launch, O.ascent, O.burn, sil::gps_p.lag_s);
+  for (auto &c : O.cmds) printf("          cmd \"%s\"\n", c.c_str());
   if (O.kick_p || O.kick_q || O.kick_r)
     printf("          kick p,q,r = %.0f,%.0f,%.0f deg/s\n", O.kick_p, O.kick_q, O.kick_r);
   for (auto &e : events) printf("  t=%6.2f s  alt=%6.1f m  %s\n", e.t, e.alt, e.what.c_str());
@@ -269,12 +275,16 @@ void sil::advance_us(uint64_t us) {
     double dt = chunk * 1e-6;
 
     if (!plant.released) {
-      // H5: ground, then balloon ascent. hangs nose-down from the tether
-      double h = O.alt + (t > O.launch ? O.ascent * (t - O.launch) : 0);
-      double vd = t > O.launch ? -O.ascent : 0, C[3][3];
+      // H5: ground, then balloon ascent. hangs nose-down from the tether.
+      // once launched the free balloon drifts with the wind (V2's wind estimate reads this)
+      bool up = t > O.launch;
+      double h = O.alt + (up ? O.ascent * (t - O.launch) : 0);
+      double v[3] = {up ? O.wind_n : 0, up ? O.wind_e : 0, up ? -O.ascent : 0}, C[3][3];
       plant.dcm(C);
+      plant.x[0] += v[0] * dt;
+      plant.x[1] += v[1] * dt;
       plant.x[2] = -h;
-      for (int i = 0; i < 3; i++) plant.x[3 + i] = C[2][i] * vd;
+      for (int i = 0; i < 3; i++) plant.x[3 + i] = C[0][i] * v[0] + C[1][i] * v[1] + C[2][i] * v[2];
       if (sil::pins[PIN_TETHER]) {
         if (t_tether_on < 0) { t_tether_on = t; event(t, "tether pin HIGH"); }
       } else {
@@ -352,10 +362,12 @@ int main(int argc, char **argv) {
   if (O.flip >= 0 && O.flip < 4) plant.P.dir[O.flip] = -plant.P.dir[O.flip];
   plant.init(O.alt, O.r0 / R2DEG, O.p0 / R2DEG, O.y0 / R2DEG);
   sil::imu_present = !O.imu_fail;
+  if (O.mag_cal) sil::mag_cal_bytes = sizeof(adafruit_bno055_offsets_t);
   sil::gps_init();
   imu_rng.seed(sil::gps_p.seed + 1000);
 
   setup();
+  for (auto &c : O.cmds) sil::usb_type(c.c_str());
   if (O.release >= 0) t_release = sil::t_us * 1e-6 + O.release;
 
   while (!impact && sil::t_us * 1e-6 < O.t_max) {

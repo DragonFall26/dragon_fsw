@@ -8,7 +8,8 @@ ESP32 flight code for DRAGON, a grid-fin-stabilized descent vehicle dropped from
 |---|---|
 | `dragon_flight/` | **The flight sketch**, everything the flight build needs |
 | `dragon_flight/dragon_flight.ino` | Hardware layer: IMU, GPS, servos, fin mixer, mode state machine, logging |
-| `dragon_flight/control.h`, `control.cpp` | Interface between the hardware and control layers / LQR controller (placeholder gains) |
+| `dragon_flight/control.h`, `MPC.cpp` | Interface between the hardware and control layers / controller (finite-horizon LQR, Eigen) |
+| `dragon_flight/control.cpp` | Old placeholder LQR, kept but not built |
 | `dragon_flight/guidance.h`, `guidance.cpp` | Guidance: where the nose should point to reach the target |
 | `dragon_flight/partitions.csv` | Flash layout: 1.5 MB app, 2.375 MB logs, no OTA slot |
 | `dragon_flight/calc_k.py` | Computes the LQR gain `K` on a laptop |
@@ -34,14 +35,14 @@ Both target the flight sketch from before the 2026-10-25 merge and aren't mainta
 
 ## Run
 
-**Gains:** `python3 dragon_flight/calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `dragon_flight/control.cpp`.
+**Gains:** `python3 dragon_flight/calc_k.py` (needs numpy and scipy). Paste the printed C array into `K` in `dragon_flight/control.cpp` (the old placeholder; the build uses `MPC.cpp`).
 
 **Building (PlatformIO):** each build target is an env in `platformio.ini`.
 
 | Env | Builds | Drives cutdowns? |
 |---|---|---|
 | `bench` (default) | `test/hil/imu_servo_test/`: tip the IMU, fins follow | No |
-| `flight` | `dragon_flight/`: `dragon_flight.ino` + `control.cpp` + `guidance.cpp` | **Yes** |
+| `flight` | `dragon_flight/`: `dragon_flight.ino` + `MPC.cpp` + `guidance.cpp` | **Yes** |
 | `campaign` | `test/hil/test_campaign/campaign.ino`: IMU and GPS tests | No, holds them LOW |
 
 ```
@@ -54,7 +55,7 @@ A bare `pio run` or the VS Code upload button uses `bench`, so flashing the flig
 
 **Guidance unit test:** `g++ -std=c++17 -Wall -Idragon_flight test/unit/guidance_test.cpp dragon_flight/guidance.cpp -o /tmp/gt && /tmp/gt`
 
-**SIL:** `cd test/sil && make && ./build/sil` (scenarios: `./run.sh`).
+**SIL:** `pio pkg install -e flight` once (Eigen), then `cd test/sil && make && ./build/sil` (scenarios: `./run.sh`). `--wind N,E` (m/s, NED) also drifts the balloon during ascent. `--cmd "LINE"` types a ground command after `setup()` (repeatable, e.g. `--cmd "f stabilize"`); `--mag-cal` boots with IMU offsets saved so `f guide` can arm. Plots: `python3 test/sil/plot_mission.py test/sil/out/<run>`.
 
 **Flight code without PlatformIO:** Arduino IDE, board **ESP32 Dev Module**: open `dragon_flight/dragon_flight.ino`. The IDE uses `dragon_flight/partitions.csv` from the sketch folder (the sketch is ~1.2 MB with Bluetooth, too big for the default layout). Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo.
 

@@ -15,7 +15,8 @@ DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), hung fr
 | Path | What | PlatformIO env |
 |---|---|---|
 | `dragon_flight/dragon_flight.ino` | Hardware layer: sensors, servos, mixer, mode state machine, cutdowns, logging | `flight` |
-| `dragon_flight/control.h` / `control.cpp` | Interface / controller (LQR, placeholder gains) | `flight` |
+| `dragon_flight/control.h` / `MPC.cpp` | Interface / controller (finite-horizon LQR "MPC", needs Eigen) | `flight` |
+| `dragon_flight/control.cpp` | Old placeholder LQR, not built | — |
 | `dragon_flight/guidance.h` / `guidance.cpp` | Guidance: nose direction toward the target. Pure functions | `flight` |
 | `dragon_flight/partitions.csv` | Flash layout, used by PlatformIO and the Arduino IDE | — |
 | `dragon_flight/calc_k.py` | Computes `K` for `control.cpp` | — |
@@ -33,7 +34,7 @@ Build: `pio run -e <env>`. Other branches (`sil`, `bench_test`) target the old s
 
 ## 3. Architecture rules
 
-- The hardware layer (`dragon_flight.ino`) and the control layer (`control.cpp`) meet only through `control.h`.
+- The hardware layer (`dragon_flight.ino`) and the control layer (`MPC.cpp`) meet only through `control.h`.
 - State goes in as **radians**; fin commands come back as **degrees**. Attitude is a quaternion body → NED, body x = nose; guidance's command is `nose_des`, a NED unit vector.
 - Guidance (`guidance.cpp`) follows the same rules as `controlUpdate()`: pure, fast, no hardware.
 - Fin mode (`centered / stabilize / guide`), the parachute wind offset and the ceiling (cut altitude) live in RAM and reset to safe at power-on (the ceiling also survives a reset via `Persist`). Bluetooth runs only on the ground and is off for good from ARMED.

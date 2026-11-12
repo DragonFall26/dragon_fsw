@@ -1,7 +1,11 @@
 #include "control.h"
 #include <math.h>
 #include <algorithm>
-#include <Eigen/Dense>
+#ifdef ARDUINO
+#include <ArduinoEigenDense.h>   // pio lib hideakitai/ArduinoEigen
+#else
+#include <Eigen/Dense>           // sil: same headers, path set in test/sil/Makefile
+#endif
 
 using namespace Eigen;
 
@@ -10,8 +14,8 @@ using Matrix5f   = Matrix<float, 5, 5>;
 using Matrix5x3f = Matrix<float, 5, 3>;
 using Matrix3x5f = Matrix<float, 3, 5>;
 using Matrix3f   = Matrix<float, 3, 3>;
-using Vector5f   = Vector<float, 5, 1>;
-using Vector3f   = Vector<float, 3, 1>;
+using Vector5f   = Matrix<float, 5, 1>;
+using Vector3f   = Matrix<float, 3, 1>;
 
 static const float R2D = 57.2957795f;
 static const float D2R = 0.01745329f;
@@ -128,13 +132,13 @@ ControlCmd controlUpdate(const VehicleState &s, const ControlRef &ref) {
     }
 
     // 6. Compute Control Effort
-    Vector5f x;
-    x << alpha_err, beta_err, s.p, s.q, s.r;
+    Vector5f xs;   // not x: that's a quaternion component above
+    xs << alpha_err, beta_err, s.p, s.q, s.r;
 
     Vector5f x_ref = Vector5f::Zero();
     x_ref[2] = -0.8f * phi_err; // Drive roll error to zero via p-rate command
 
-    Vector3f u_cmd = -K_mat * (x - x_ref);
+    Vector3f u_cmd = -K_mat * (xs - x_ref);
     u_cmd = u_cmd.cwiseMax(-FIN_LIMIT_RAD).cwiseMin(FIN_LIMIT_RAD);
 
     // 7. Rate Limiting

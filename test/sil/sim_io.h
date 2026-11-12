@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstddef>
 
 namespace sil {
 
@@ -23,6 +24,7 @@ struct ImuOut {
   float ax, ay, az;                // m/s^2, specific force, sensor frame
 };
 extern bool imu_present;           // false simulates bno.begin() failing
+extern size_t mag_cal_bytes;       // --mag-cal: size of the saved bno offsets, 0 = none saved
 ImuOut imu_read();                 // defined by harness
 
 // Serial1 <-> gps mock (gps_mock.cpp)
@@ -34,6 +36,11 @@ long gps_dropped();
 double gps_last_drop_t();   // s, -1 = none
 
 extern FILE *serial_out;           // where Serial.printf goes
+
+// Serial (usb) input: --cmd lines, as if typed in the monitor
+void usb_type(const char *line);
+int  usb_rx_available();
+int  usb_rx_read();
 
 }
 
