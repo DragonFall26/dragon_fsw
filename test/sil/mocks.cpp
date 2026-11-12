@@ -5,14 +5,22 @@
 #include "esp_timer.h"
 #include <memory>
 #include <vector>
+#include <string>
 
 namespace sil {
 uint64_t t_us = 0;
 int pins[NPINS] = {0};
 int servo_us[NPINS] = {0};
 bool imu_present = true;
+size_t mag_cal_bytes = 0;
 FILE *serial_out = stdout;
 }
+
+static std::string usb_in;
+static size_t usb_pos = 0;
+void sil::usb_type(const char *line) { usb_in += line; usb_in += '\n'; }
+int sil::usb_rx_available() { return (int)(usb_in.size() - usb_pos); }
+int sil::usb_rx_read() { return usb_pos < usb_in.size() ? (unsigned char)usb_in[usb_pos++] : -1; }
 
 HardwareSerial Serial(0);
 TwoWire Wire;

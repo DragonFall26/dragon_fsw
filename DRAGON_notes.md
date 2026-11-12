@@ -183,7 +183,7 @@ Before this, the flight code had no guidance: the target was stored and logged, 
 | Decision | Why | Status |
 |---|---|---|
 | **Steer on the predicted landing point**, not the current position error: predict the chute-opening point at constant velocity, tilt = atan(miss / height to go), 5 m deadband, descent rate floored at 10 m/s | Accounts for drift already happening and the time left; doesn't overshoot. A weathervaning body falls along its nose, so tilt θ moves the landing point h·tanθ; descent rate cancels out of the tilt | In code, unit-tested. Gated by `velGood` too |
-| **Wind = mean horizontal GPS velocity over the last 20 s in ARMED** (200 fixes, before the first cut), frozen at release, valid with ≥ 100 fixes, in every log record (`wind_n, wind_e`), used as feedforward | Free balloon drifts with the wind. Caveats: swing (averaged out), balloon lag, shear between 500 m and the ground | In code, untested. The SIL balloon climbs straight up with no drift, so it can't check this yet. Log record now 66 B: 27 s at 50 Hz in the SIL, enough for 5 s pre + 20 s fall |
+| **Wind = mean horizontal GPS velocity over the last 20 s in ARMED** (200 fixes, before the first cut), frozen at release, valid with ≥ 100 fixes, in every log record (`wind_n, wind_e`), used as feedforward | Free balloon drifts with the wind. Caveats: swing (averaged out), balloon lag, shear between 500 m and the ground | SIL only (2026-11-12): `--wind 5,3` reads back `wind 5.0 N 3.0 E m/s from 200 fixes`. Not run on hardware. Log record now 66 B: 27 s at 50 Hz in the SIL, enough for 5 s pre + 20 s fall |
 | Outer loop closes on GPS position | Absorbs whatever the wind estimate gets wrong | Decided, not in code |
 | `GUIDE_TILT_MAX` = 5° to start | Small enough that a wrong heading or sign can't tumble the vehicle. Raise only after SIL shows the inner loop holds it | In code |
 | **Parachute wind offset** (was "canopy offset"): aim the chute-opening point upwind by wind × time under canopy (`CANOPY_VZ` 6 m/s, a guess between the 5.1 and 7.3 m/s estimates) | ~14–17 s under canopy from 100 m; at 5 m/s wind that's ~70–80 m of drift | In code, unit-tested. **`drift on`/`drift off`, off at every power-on** |
@@ -209,7 +209,7 @@ Before this, the flight code had no guidance: the target was stored and logged, 
 
 **Build order** (branch `merge-into-master`): notes → `control.h` + placeholder `control.cpp` + SIL compile fix → `readState()` rotation and quaternion log → fin mode → Bluetooth, mag offsets, `go` → wind estimate → `guidance.cpp` + unit test. All written 2026-10-29. SIL tests and the SIL mount default (+Z nose) wait.
 
-**For the SIL, when it's picked up:** a way to set fin mode, target and calibration from the command line (guide can't run in the SIL as committed); balloon drift with the wind during ascent (the wind estimate reads 0 today); side force in the plant (B32); a reset-in-flight scenario (Bluetooth must stay off); the V1-era `run.sh` options.
+**For the SIL, when it's picked up:** ~~ground commands and calibration from the command line~~ (done: `--cmd`, `--mag-cal`); ~~balloon drift with the wind during ascent~~ (done); side force in the plant (B32); a reset-in-flight scenario (Bluetooth must stay off); the V1-era `run.sh` options.
 
 ---
 

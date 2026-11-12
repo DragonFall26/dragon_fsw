@@ -55,7 +55,7 @@ A bare `pio run` or the VS Code upload button uses `bench`, so flashing the flig
 
 **Guidance unit test:** `g++ -std=c++17 -Wall -Idragon_flight test/unit/guidance_test.cpp dragon_flight/guidance.cpp -o /tmp/gt && /tmp/gt`
 
-**SIL:** `pio pkg install -e flight` once (Eigen), then `cd test/sil && make && ./build/sil` (scenarios: `./run.sh`).
+**SIL:** `pio pkg install -e flight` once (Eigen), then `cd test/sil && make && ./build/sil` (scenarios: `./run.sh`). `--wind N,E` (m/s, NED) also drifts the balloon during ascent. `--cmd "LINE"` types a ground command after `setup()` (repeatable, e.g. `--cmd "f stabilize"`); `--mag-cal` boots with IMU offsets saved so `f guide` can arm. Plots: `python3 test/sil/plot_mission.py test/sil/out/<run>`.
 
 **Flight code without PlatformIO:** Arduino IDE, board **ESP32 Dev Module**: open `dragon_flight/dragon_flight.ino`. The IDE uses `dragon_flight/partitions.csv` from the sketch folder (the sketch is ~1.2 MB with Bluetooth, too big for the default layout). Install these libraries: Adafruit BNO055, Adafruit Unified Sensor, ESP32Servo.
 
