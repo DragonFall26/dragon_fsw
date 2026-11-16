@@ -97,6 +97,13 @@ const double TARGET_LAT = 0.0;   // SET BEFORE FLYING
 const double TARGET_LON = 0.0;   // SET BEFORE FLYING
 const float  GO_TARGET_MAX_M = 2000.0f;   // go: guide refuses a target further than this from here
 
+// corridor: discs around launch and target joined by tangent lines. leaving it in ARMED
+// cuts the tether early and the node guides itself to the target. off until "c launch" is set
+const float CORR_R_LAUNCH = 300.0f;   // m, default radius around the launch point. placeholder
+const float CORR_R_LAND   = 500.0f;   // m, default radius around the target. placeholder
+const float CORR_R_MIN    = 50.0f;    // m, "c radius" limits
+const float CORR_R_MAX    = 5000.0f;
+
 // flash log, both control.h structs + gps. 1 Hz straight to flash before release.
 // a 50 Hz ram buffer runs all the time; from LOG_PRE_MS before release until
 // T_LOG_TAIL_MS after the chute it's kept and written out after the chute fires,
@@ -124,6 +131,8 @@ const uint32_t VEL_MAX_AGE_MS = 500;     // older than this, assume 1 g since th
 const uint8_t  DYN_PAD        = 3;       // pedestrian, tighter filter while on the pad
 const uint8_t  DYN_FLIGHT     = 8;       // airborne <4g
 const float    G0             = 9.80665f;
+const float    VT_BACKUP      = 60.0f;   // m/s, terminal speed the backup chute timer assumes. keep above the real one
+                                         // (35 paper, ~49 calculated, notes B23): too low = chute late
 const int      WIND_N         = 200;     // fixes averaged for the wind, 20 s at 10 Hz
 const int      WIND_MIN_N     = 100;     // fewer at release = no wind estimate
 
@@ -221,6 +230,10 @@ void setWatchdog(uint32_t ms);
 
 double tgt_lat = TARGET_LAT, tgt_lon = TARGET_LON;
 bool   tgt_marked = false;
+double cor_lat = 0.0, cor_lon = 0.0;   // launch point
+bool   cor_set = false;
+float  corRLaunch = CORR_R_LAUNCH, corRLand = CORR_R_LAND;
+int    outN = 0;                       // gps fixes in a row outside the corridor
 
 File   logFile;
 bool   log_ok = false;
@@ -700,6 +713,93 @@ void clearTarget() {
   logNote("# target,%.7f,%.7f,hardcoded", tgt_lat, tgt_lon);
 }
 
+// ---------------- corridor ----------------
+// own nvs namespace, so "t clear" (prefs.clear on "dragon") leaves it alone
+void loadCorridor() {
+  prefs.begin("corridor", true);
+  cor_set = prefs.getBool("set", false);
+  if (cor_set) { cor_lat = prefs.getDouble("lat", 0.0); cor_lon = prefs.getDouble("lon", 0.0); }
+  float a = prefs.getFloat("rl", CORR_R_LAUNCH), b = prefs.getFloat("rt", CORR_R_LAND);
+  prefs.end();
+  if (a >= CORR_R_MIN && a <= CORR_R_MAX) corRLaunch = a;
+  if (b >= CORR_R_MIN && b <= CORR_R_MAX) corRLand = b;
+}
+
+void saveCorridor() {
+  prefs.begin("corridor", false);
+  prefs.putBool("set", cor_set);
+  prefs.putDouble("lat", cor_lat);
+  prefs.putDouble("lon", cor_lon);
+  prefs.putFloat("rl", corRLaunch);
+  prefs.putFloat("rt", corRLand);
+  prefs.end();
+}
+
+// needs both ends: the launch point and a marked target
+bool corridorOn() { return cor_set && tgt_marked; }
+
+// current gps fix inside the corridor. true when off or no fix: never cuts without evidence
+bool insideCorridor() {
+  if (!corridorOn() || !gpsFix) return true;
+  float pn, pe, ln, le;
+  latlonToNE(tgt_lat, tgt_lon, pvt.lat * 1e-7, pvt.lon * 1e-7, pn, pe);
+  latlonToNE(tgt_lat, tgt_lon, cor_lat, cor_lon, ln, le);
+  return inCorridor(pn, pe, ln, le, corRLaunch, corRLand);
+}
+
+void printCorridor() {
+  if (cor_set) con.printf("corridor launch %.7f, %.7f", cor_lat, cor_lon);
+  else         con.printf("corridor launch none");
+  con.printf(" r %.0f m, target r %.0f m (%s)\n", corRLaunch, corRLand,
+             corridorOn() ? "on" : cor_set ? "off: target not marked" : "off: launch not set");
+}
+
+void setLaunch(double lat, double lon) {
+  cor_lat = lat; cor_lon = lon; cor_set = true;
+  saveCorridor();
+  printCorridor();
+  logNote("# corridor,launch,%.7f,%.7f", cor_lat, cor_lon);
+}
+
+// "c launch here" | "c launch <lat> <lon>"
+void typeLaunch(const char *a, const char *b) {
+  if (a && !strcmp(a, "here")) {
+    if (!gpsFix) { con.println("ERR no gps fix"); return; }
+    setLaunch(pvt.lat * 1e-7, pvt.lon * 1e-7);
+    return;
+  }
+  char *ea = nullptr, *eb = nullptr;
+  double lat = a ? strtod(a, &ea) : NAN;
+  double lon = b ? strtod(b, &eb) : NAN;
+  bool ok = a && b && !*ea && !*eb && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 &&
+            !(lat == 0 && lon == 0);
+  if (!ok) { con.println("ERR c launch here | c launch <lat> <lon>"); return; }
+  setLaunch(lat, lon);
+}
+
+// "c radius <launch m> <target m>"
+void setCorridorRadius(const char *a, const char *b) {
+  char *ea = nullptr, *eb = nullptr;
+  float rl = a ? strtof(a, &ea) : NAN;
+  float rt = b ? strtof(b, &eb) : NAN;
+  if (!a || !b || *ea || *eb || !(rl >= CORR_R_MIN && rl <= CORR_R_MAX) || !(rt >= CORR_R_MIN && rt <= CORR_R_MAX)) {
+    con.printf("ERR c radius <launch m> <target m>, %.0f to %.0f m\n", CORR_R_MIN, CORR_R_MAX);
+    return;
+  }
+  corRLaunch = rl; corRLand = rt;
+  saveCorridor();
+  printCorridor();
+  logNote("# corridor,radius,%.0f,%.0f", corRLaunch, corRLand);
+}
+
+void clearCorridor() {
+  cor_set = false; cor_lat = cor_lon = 0.0;
+  corRLaunch = CORR_R_LAUNCH; corRLand = CORR_R_LAND;
+  saveCorridor();
+  printCorridor();
+  logNote("# corridor,off");
+}
+
 // ---------------- fin mode ----------------
 // guide needs everything guidance depends on; otherwise it flies as stabilize
 bool guideReady() { return st.valid && magCalLoaded && tgt_marked && gpsFix && velGood; }
@@ -807,6 +907,7 @@ void goCheck() {
   if (!gpsGood)        add(" gps not good,");
   if (!groundValid)    add(" no ground reference,");
   if (!log_ok)         add(" log not open,");
+  if (corridorOn() && gpsFix && !insideCorridor()) add(" outside corridor (cuts at arm),");
   // distance from here to the target: a target left over from another site shows up here
   float dist = NAN, brg = NAN;
   if (gpsFix) {
@@ -835,7 +936,13 @@ void goCheck() {
                                  dist > GO_TARGET_MAX_M ? "  CHECK: from another site?" : "");
   else con.println("  target distance unknown: no gps fix");
   con.printf("  ceiling %.0f m AGL (cut altitude)\n", releaseAgl);
-  if (releaseAgl > RELEASE_AGL + 100.0f) con.println("  warning: ceiling above the paper's 500 +- 100 m: the backup chute timer fires early (notes, SIL R1)");
+  if (releaseAgl > RELEASE_AGL + 100.0f) con.println("  warning: ceiling above the paper's 500 +- 100 m: the backup chute timer may fire above 100 m (notes, SIL R1)");
+  if (corridorOn()) {
+    float ln = NAN, le = NAN;
+    latlonToNE(tgt_lat, tgt_lon, cor_lat, cor_lon, ln, le);
+    con.printf("  corridor on: launch %.0f m from target, r %.0f / %.0f m, here %s\n", sqrtf(ln * ln + le * le),
+               corRLaunch, corRLand, !gpsFix ? "unknown (no fix)" : insideCorridor() ? "inside" : "OUTSIDE");
+  } else con.println("  warning: corridor off, a drifting balloon is cut only at the ceiling");
   if (isnan(SITE_ALT_MSL)) con.println("  warning: SITE_ALT_MSL not set");
   if (!tgt_marked && finMode != FM_GUIDE) con.println("  note: target not marked, only matters for guide");
   logNote("# go,%s%s", go ? "GO" : "NO-GO:", why);
@@ -943,6 +1050,7 @@ void logOpen() {
   logFile = LittleFS.open(logName, "w");
   if (!logFile) { con.println("log FAIL: open"); return; }
   logBytes  = logFile.printf("# target,%.7f,%.7f,%s\n", tgt_lat, tgt_lon, tgt_marked ? "marked" : "hardcoded");
+  logBytes += logFile.printf("# corridor,%s,%.7f,%.7f,%.0f,%.0f\n", corridorOn() ? "on" : "off", cor_lat, cor_lon, corRLaunch, corRLand);
   logBytes += logFile.print("ms,mode,qw,qx,qy,qz,p,q,r,qbar,dt,valid,"
                             "d_roll,d_pitch,d_yaw,f1,f2,f3,f4,flags,cause,lat,lon,alt,vz,vacc,sats,agl,drop,h_est,acc,wind_n,wind_e,nose_n,nose_e\n");
   logFile.flush();
@@ -1132,10 +1240,11 @@ void release(uint32_t tRel, const char *why, uint32_t now) {
   h_est = h_rel;
   windFreeze();
   startDrop(tRel);
-  // vacuum fall is the fastest possible descent, so this always fires at or
-  // above CHUTE_MIN_AGL. counted from the fall start, not from detection
+  // fall with drag at VT_BACKUP, faster than the real node, so this still fires at
+  // or above CHUTE_MIN_AGL. counted from the fall start, not from detection
   float fall = h_rel - CHUTE_MIN_AGL;
-  uint32_t total = fall > 0 ? (uint32_t)(sqrtf(2.f * fall / G0) * 1000.f) : 0;
+  float t_fall = fallTimeDrag(fall, VT_BACKUP, G0);
+  uint32_t total = t_fall > 0.0f ? (uint32_t)(t_fall * 1000.f) : 0;
   if (total > T_GUIDE_MS) total = T_GUIDE_MS;
   uint32_t gone = now - tRel;
   uint32_t left = total > gone ? total - gone : 0;
@@ -1198,7 +1307,7 @@ void tick(uint32_t now) {
       // arm once high enough on the tether. needs the ground reference, so check g first
       if (fix) {
         armN = (imu_ok && agl >= ARM_AGL) ? armN + 1 : 0;
-        if (armN >= ARM_CONFIRM_N) { armN = relN = relAttempt = 0; cutInhibitMsg = false; setMode(ARMED, now); }
+        if (armN >= ARM_CONFIRM_N) { armN = relN = outN = relAttempt = 0; cutInhibitMsg = false; setMode(ARMED, now); }
       }
       break;
 
@@ -1209,11 +1318,16 @@ void tick(uint32_t now) {
         armN = (agl < 0.5f * ARM_AGL) ? armN + 1 : 0;
         if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); break; }
         relN = (agl >= releaseAgl) ? relN + 1 : 0;
+        outN = insideCorridor() ? 0 : outN + 1;
       }
-      // cut the tether at release height. no fall after a cut = cut again
-      if (relAttempt == 0 ? relN >= RELEASE_CONFIRM_N
+      // cut the tether at release height, or early if the balloon drifts out of the corridor.
+      // no fall after a cut = cut again
+      if (relAttempt == 0 ? (relN >= RELEASE_CONFIRM_N || outN >= RELEASE_CONFIRM_N)
                           : relAttempt < REL_ATTEMPTS && now - t_cut >= T_REL_RETRY_MS) {
-        if (st.valid) cutTether(now);
+        if (st.valid) {
+          if (relAttempt == 0) logNote("# cut,%s,%.1f", relN >= RELEASE_CONFIRM_N ? "ceiling" : "corridor", agl);
+          cutTether(now);
+        }
         else if (!cutInhibitMsg) { cutInhibitMsg = true; con.println("tether cut held: imu not valid"); }
       }
       break;
@@ -1254,6 +1368,10 @@ void help() {
                  "t here   mark current gps fix as landing target\n"
                  "t <lat> <lon>  set landing target, decimal degrees\n"
                  "t clear  back to hardcoded target\n"
+                 "c        show corridor (leaving it in flight cuts the tether early)\n"
+                 "c launch here | c launch <lat> <lon>   set the launch end\n"
+                 "c radius <launch m> <target m>   corridor radii (default 300 500)\n"
+                 "c clear  corridor off\n"
                  "f        fin mode for the fall (starts centered every power-on)\n"
                  "f centered | f stabilize | f guide\n"
                  "m        imu calibration status\n"
@@ -1281,6 +1399,13 @@ void handleLine(char *s) {
     else if (!strcmp(a, "here")) markTarget();
     else if (!strcmp(a, "clear")) clearTarget();
     else typeTarget(a, strtok(NULL, " \t"));
+  }
+  else if (!strcmp(c, "c")) {
+    if (!a) printCorridor();
+    else if (!strcmp(a, "launch")) { char *b = strtok(NULL, " \t"); typeLaunch(b, strtok(NULL, " \t")); }
+    else if (!strcmp(a, "radius")) { char *b = strtok(NULL, " \t"); setCorridorRadius(b, strtok(NULL, " \t")); }
+    else if (!strcmp(a, "clear")) clearCorridor();
+    else con.println("ERR c | c launch here | c launch <lat> <lon> | c radius <launch m> <target m> | c clear");
   }
   else if (!strcmp(c, "f")) { if (!a) printFinMode(); else setFinMode(a); }
   else if (!strcmp(c, "m")) {
@@ -1405,6 +1530,8 @@ void setup() {
 
   loadTarget();
   printTarget();
+  loadCorridor();
+  printCorridor();
   ringInit();
   logOpen();
   logNote("# mag_cal,%s", magCalLoaded ? "loaded" : "not loaded");

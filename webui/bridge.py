@@ -69,7 +69,7 @@ def bt_loop():
             state["connected"] = True
             add_line(f"[bridge] connected to {MAC}")
             cond.notify_all()
-        s.send(b"f\nt\nceiling\n")   # learn fin mode, target, ceiling
+        s.send(b"f\nt\nc\nceiling\n")   # learn fin mode, target, corridor, ceiling
         buf = b""
         try:
             while True:

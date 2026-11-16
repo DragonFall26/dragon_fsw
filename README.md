@@ -85,7 +85,7 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
 - *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
 
 **ARMED**: on the tether, climbing.
-- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Never cuts while the IMU is invalid.
+- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Also cuts early when 3 fixes in a row fall outside the corridor (below). Never cuts while the IMU is invalid.
 - *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
 
 **GUIDED**: falling, steering.
@@ -105,14 +105,14 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
 ### Chute safety layers
 
 1. **Drop estimate and GPS altitude** (GUIDED, above). The normal path.
-2. **Backup timer.** Started at release, runs on its own hardware timer (`esp_timer`), so it fires even if `loop()` freezes or GPS is lost. It waits for the time a fall *with no air resistance* takes to reach `CHUTE_MIN_AGL` (30 m). That's the fastest possible fall, so it can never fire too late. With drag it fires early: from 500 m, at roughly 180 m.
+2. **Backup timer.** Started at release, runs on its own hardware timer (`esp_timer`), so it fires even if `loop()` freezes or GPS is lost. It waits for the time a fall with quadratic drag at terminal speed `VT_BACKUP` (60 m/s) takes to reach `CHUTE_MIN_AGL` (30 m): `t = (v_t/g)·acosh(e^(g·h/v_t²))` (`fallTimeDrag()` in `guidance.cpp`), from the actual release height. 60 m/s is faster than the real node (35 m/s paper, ~49 m/s calculated, notes B23), so the modelled fall is faster than the real one and the timer can't fire too late. If the real terminal speed turns out above `VT_BACKUP`, raise it: too low means the chute opens late. From 500 m it now waits 12.0 s (was 9.8 s with no drag) and, at a real 49 m/s, would fire at about 80 m, under the 100 m GPS and drop triggers, so it stays a backup. From 700 m: about 115 m (was 295 m).
 3. **Watchdog and recovery.** If `loop()` stops checking in for 1 s (`WDT_MS`), the chip resets. The mode, ground reference, release height and cut count are kept in memory that survives a reset or brownout, but not a full power-off. Coming back in GUIDED or CHUTE fires the chute at once. ARMED keeps watching for a fall and keeps cutting. STANDBY and LANDED carry on.
 
 The chute fires at most once. Both nichrome outputs are switched off by their own timers, not by `loop()`. Both are driven LOW before anything else at boot.
 
 ### Ground commands
 
-Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` parachute wind offset, `ceiling [m]` cut altitude, `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
+Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` parachute wind offset, `ceiling [m]` cut altitude, `c` / `c launch here` / `c launch <lat> <lon>` / `c radius <launch m> <target m>` / `c clear` corridor (saved, survives power-off), `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
 
 ## Control layer rules
 
@@ -132,6 +132,12 @@ Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `
 5. **Tilt = atan(miss / `h_go`)** toward the miss, at most 5° (`GUIDE_TILT_MAX`). A weathervaning body falls along its nose, so tilt θ moves the landing point `h_go · tan θ` over the rest of the fall.
 
 How much side force the real vehicle gets per degree of tilt is still open (notes B32).
+
+### Corridor
+
+A geofence for the ascent. Draw a disc around the launch point (`r_launch`, 300 m by default) and one around the landing target (`r_land`, 500 m), and join them with the two outer tangent lines. In ARMED, if 3 GPS fixes in a row fall outside that shape, the tether is cut where the balloon is and the node guides itself to the target. Altitude is ignored. The corridor is off until `c launch` is set, and it needs a marked target.
+
+`inCorridor()` in `guidance.cpp` does the test. The shape is every disc centred on the segment target → launch, its radius changing linearly from `r_land` to `r_launch`. `gap(t) = |p − c(t)| − r(t)` is convex in t, so the closest disc has a closed form: `t = (u + v·Δr / √(d² − Δr²)) / d`, clamped to 0…1, where u is the distance along the line, v the distance off it, d the launch-to-target distance and Δr = `r_launch − r_land`. NaN, no fix or corridor off all count as inside, so it never cuts without evidence. `go` gives NO-GO when the pad is outside the corridor, which catches a launch point left over from another site.
 
 ## Log
 

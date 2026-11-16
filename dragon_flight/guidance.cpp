@@ -58,3 +58,37 @@ void latlonToNE(double lat0, double lon0, double lat, double lon, float &n, floa
   n = (float)((lat - lat0) * DEG2RAD * EARTH_R);
   e = (float)((lon - lon0) * DEG2RAD * EARTH_R * cos(lat0 * DEG2RAD));
 }
+
+// the corridor is every disc centred on the segment target -> launch, radius growing
+// linearly from r_land to r_launch (exactly the two discs plus the tangent lines).
+// gap(t) = |p - c(t)| - r(t) is convex in t: find its minimum in closed form, clamp to the segment
+bool inCorridor(float p_n, float p_e, float launch_n, float launch_e, float r_launch, float r_land) {
+  if (!isfinite(p_n) || !isfinite(p_e) || !isfinite(launch_n) || !isfinite(launch_e) ||
+      !isfinite(r_launch) || !isfinite(r_land)) return true;
+  float d = sqrtf(launch_n * launch_n + launch_e * launch_e);
+  float dr = r_launch - r_land;
+  float t;
+  if (d < 1.0f) t = 0.0f;                          // launch on the target: one disc
+  else if (fabsf(dr) >= d) t = dr > 0.0f ? 1.0f : 0.0f;   // one disc holds the other
+  else {
+    float u = (p_n * launch_n + p_e * launch_e) / d;      // m along target -> launch
+    float v = fabsf(p_n * launch_e - p_e * launch_n) / d; // m off the line
+    t = (u + v * dr / sqrtf(d * d - dr * dr)) / d;
+  }
+  if (t < 0.0f) t = 0.0f;
+  if (t > 1.0f) t = 1.0f;
+  float dn = p_n - t * launch_n, de = p_e - t * launch_e;
+  float r = r_land + t * dr;
+  return dn * dn + de * de <= r * r;
+}
+
+// h = (vt^2/g) ln cosh(g t / vt), solved for t: t = vt/g * acosh(e^x), x = g h / vt^2.
+// acosh(e^x) = log1p(expm1(x) + sqrt(expm1(2x))), exact for small x where acoshf(expf(x))
+// loses its digits; ~ x + ln 2 once e^x is huge
+float fallTimeDrag(float h, float vt, float g) {
+  if (!(h > 0.0f) || !(g > 0.0f)) return 0.0f;
+  if (!(vt > 0.0f) || !isfinite(vt)) return sqrtf(2.0f * h / g);
+  float x = g * h / (vt * vt);
+  float a = x < 20.0f ? log1pf(expm1f(x) + sqrtf(expm1f(2.0f * x))) : x + 0.69314718f;
+  return vt / g * a;
+}

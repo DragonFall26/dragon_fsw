@@ -23,6 +23,15 @@ struct GuidanceOut {
 
 GuidanceOut guidanceUpdate(const GuidanceIn &in);
 
+// corridor: disc r_land around the target (origin), disc r_launch around the launch
+// point (launch_n, launch_e), and the two tangent lines joining them. p = vehicle,
+// m from the target. true inside or on the edge; true for nan (no evidence of leaving)
+bool inCorridor(float p_n, float p_e, float launch_n, float launch_e, float r_launch, float r_land);
+
+// s to fall h m from rest with quadratic drag, terminal speed vt. vt -> inf gives sqrt(2h/g).
+// 0 for h <= 0 or nan, sqrt(2h/g) for vt <= 0 or nan (the faster, safe answer)
+float fallTimeDrag(float h, float vt, float g);
+
 // flat-earth offset of (lat, lon) from (lat0, lon0), deg in, m out. fine over a few km
 void latlonToNE(double lat0, double lon0, double lat, double lon, float &n, float &e);
 

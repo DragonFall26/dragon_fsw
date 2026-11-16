@@ -70,7 +70,7 @@ Build: `pio run -e <env>`. Other branches (`sil`, `bench_test`) target the old s
 - **GPIO14 (tether cutdown) may output PWM during boot**, before our code runs (notes B11). Not yet scoped.
 - `sv[i].attach(pin, 1000, 2000)` clamps pulses to 1000–2000 µs (notes B17).
 
-Pins: SDA 21, SCL 22, GPS RX 32 / TX 33, servos 26 25 16 17, tether 14, chute 13.
+Pins: SDA 21, SCL 22, GPS RX 32 / TX 33, servos 26 25 16 17, tether 14, chute 12.
 
 ## Agent skills
 

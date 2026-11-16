@@ -81,6 +81,33 @@ int main() {
     latlonToNE(30.0, -97.0, 30.0, -96.999, n, e);
     CHECK(fabsf(e - 96.29f) < 0.05f && fabsf(n) < 1e-3f, "0.001 deg east at 30 N = 96.3 m east"); }
 
+  // corridor: target at 0, launch 2000 m north, r 300 at launch, 500 at target
+  { const float LN = 2000, LE = 0, RL = 300, RT = 500;
+    CHECK(inCorridor(0, 0, LN, LE, RL, RT), "corridor: on the target: inside");
+    CHECK(inCorridor(LN, LE, LN, LE, RL, RT), "corridor: on the launch point: inside");
+    CHECK(inCorridor(0, 490, LN, LE, RL, RT) && !inCorridor(0, 510, LN, LE, RL, RT), "corridor: target disc edge at 500 m");
+    CHECK(inCorridor(2290, 0, LN, LE, RL, RT) && !inCorridor(2310, 0, LN, LE, RL, RT), "corridor: launch disc edge at 300 m past launch");
+    // tangent line: 0.1 n + 0.995 e = 500 (normal x = (500 - 300) / 2000), so at 1000 m north e = 402 m
+    CHECK(inCorridor(1000, 401, LN, LE, RL, RT) && !inCorridor(1000, 403, LN, LE, RL, RT), "corridor: midway half-width 402 m (on the tangent line)");
+    CHECK(!inCorridor(1000, 1000, LN, LE, RL, RT), "corridor: 1 km off the line: outside");
+    CHECK(inCorridor(1000, -390, LN, LE, RL, RT) && !inCorridor(1000, -410, LN, LE, RL, RT), "corridor: symmetric on the other side");
+    CHECK(!inCorridor(-600, 0, LN, LE, RL, RT), "corridor: 600 m beyond the target: outside");
+    CHECK(inCorridor(100, 0, 0, 0, RL, RT) && !inCorridor(600, 0, 0, 0, RL, RT), "corridor: launch on the target: plain 500 m disc");
+    CHECK(inCorridor(150, 0, 100, 0, 50, 500) && !inCorridor(0, 510, 100, 0, 50, 500), "corridor: launch disc inside the target disc: target disc only");
+    CHECK(inCorridor(NAN, 0, LN, LE, RL, RT), "corridor: nan position: inside (never cuts on nan)"); }
+
+  // backup timer fall time with drag
+  { const float G = 9.80665f;
+    float t0 = sqrtf(2 * 470 / G);
+    CHECK(fabsf(fallTimeDrag(470, 1e5f, G) - t0) < 0.01f * t0, "fall time: huge vt matches sqrt(2h/g)");
+    CHECK(fabsf(fallTimeDrag(670, 60, G) - 15.36f) < 0.05f, "fall time: 670 m at vt 60 = 15.4 s (hand calc)");
+    CHECK(fallTimeDrag(470, 60, G) > t0, "fall time: drag makes it longer than vacuum");
+    CHECK(fallTimeDrag(470, 49, G) > fallTimeDrag(470, 60, G), "fall time: lower vt, longer fall");
+    float tb = fallTimeDrag(20000, 60, G);   // far past the expf switch
+    CHECK(std::isfinite(tb) && fabsf(tb - (20000 / 60.0f + 60 / G * 0.6931f)) < 0.1f, "fall time: very long fall, no overflow");
+    CHECK(fallTimeDrag(0, 60, G) == 0 && fallTimeDrag(NAN, 60, G) == 0, "fall time: no height or nan: 0");
+    CHECK(fabsf(fallTimeDrag(470, NAN, G) - t0) < 1e-3f, "fall time: nan vt: vacuum (fastest, safe)"); }
+
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;
 }
