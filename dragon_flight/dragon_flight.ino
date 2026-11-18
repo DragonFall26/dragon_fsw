@@ -103,6 +103,7 @@ const float CORR_R_LAUNCH = 300.0f;   // m, default radius around the launch poi
 const float CORR_R_LAND   = 500.0f;   // m, default radius around the target. placeholder
 const float CORR_R_MIN    = 50.0f;    // m, "c radius" limits
 const float CORR_R_MAX    = 5000.0f;
+const float CORR_MIN_AGL  = CHUTE_AGL + 50.0f;   // m, no corridor cut below this: the chute needs room
 
 // flash log, both control.h structs + gps. 1 Hz straight to flash before release.
 // a 50 Hz ram buffer runs all the time; from LOG_PRE_MS before release until
@@ -907,7 +908,7 @@ void goCheck() {
   if (!gpsGood)        add(" gps not good,");
   if (!groundValid)    add(" no ground reference,");
   if (!log_ok)         add(" log not open,");
-  if (corridorOn() && gpsFix && !insideCorridor()) add(" outside corridor (cuts at arm),");
+  if (corridorOn() && gpsFix && !insideCorridor()) add(" outside corridor,");
   // distance from here to the target: a target left over from another site shows up here
   float dist = NAN, brg = NAN;
   if (gpsFix) {
@@ -1318,7 +1319,7 @@ void tick(uint32_t now) {
         armN = (agl < 0.5f * ARM_AGL) ? armN + 1 : 0;
         if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); break; }
         relN = (agl >= releaseAgl) ? relN + 1 : 0;
-        outN = insideCorridor() ? 0 : outN + 1;
+        outN = (agl >= CORR_MIN_AGL && !insideCorridor()) ? outN + 1 : 0;
       }
       // cut the tether at release height, or early if the balloon drifts out of the corridor.
       // no fall after a cut = cut again

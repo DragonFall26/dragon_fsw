@@ -85,7 +85,7 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
 - *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
 
 **ARMED**: on the tether, climbing.
-- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Also cuts early when 3 fixes in a row fall outside the corridor (below). Never cuts while the IMU is invalid.
+- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Also cuts early when 3 fixes in a row fall outside the corridor at or above 150 m AGL (below). Never cuts while the IMU is invalid.
 - *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
 
 **GUIDED**: falling, steering.
@@ -135,7 +135,7 @@ How much side force the real vehicle gets per degree of tilt is still open (note
 
 ### Corridor
 
-A geofence for the ascent. Draw a disc around the launch point (`r_launch`, 300 m by default) and one around the landing target (`r_land`, 500 m), and join them with the two outer tangent lines. In ARMED, if 3 GPS fixes in a row fall outside that shape, the tether is cut where the balloon is and the node guides itself to the target. Altitude is ignored. The corridor is off until `c launch` is set, and it needs a marked target.
+A geofence for the ascent. Draw a disc around the launch point (`r_launch`, 300 m by default) and one around the landing target (`r_land`, 500 m), and join them with the two outer tangent lines. In ARMED, if 3 GPS fixes in a row fall outside that shape at or above 150 m AGL (`CORR_MIN_AGL` = `CHUTE_AGL` + 50 m), the tether is cut where the balloon is and the node guides itself to the target. Below 150 m it never cuts, so the chute always has room to open; a balloon outside the corridor lower down is cut once it climbs past 150 m. The corridor is off until `c launch` is set, and it needs a marked target.
 
 `inCorridor()` in `guidance.cpp` does the test. The shape is every disc centred on the segment target → launch, its radius changing linearly from `r_land` to `r_launch`. `gap(t) = |p − c(t)| − r(t)` is convex in t, so the closest disc has a closed form: `t = (u + v·Δr / √(d² − Δr²)) / d`, clamped to 0…1, where u is the distance along the line, v the distance off it, d the launch-to-target distance and Δr = `r_launch − r_land`. NaN, no fix or corridor off all count as inside, so it never cuts without evidence. `go` gives NO-GO when the pad is outside the corridor, which catches a launch point left over from another site.
 
