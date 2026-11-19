@@ -59,7 +59,10 @@ const int      ARM_CONFIRM_N  = 3;       // gps fixes in a row, to arm or disarm
 const float    FREEFALL_ACC   = 3.0f;    // m/s^2, raw accel magnitude below this = falling
 const uint32_t FREEFALL_MS    = 300;     // must last this long. real freefall reads low for ~2 s
 const float    GPS_DESCENT_VZ = -8.0f;   // m/s doppler, backup release trigger if the imu fails
-const float    CHUTE_AGL      = 100.0f;  // m, deploy at or below this (paper 100 +- 10)
+const float    CHUTE_AGL      = 100.0f;  // m, default deploy height: at or below this (paper 100 +- 10)
+const float    CHUTE_SET_MIN  = 60.0f;   // m, "chute <m>" limits
+const float    CHUTE_SET_MAX  = 300.0f;
+const float    CHUTE_CEIL_GAP = 100.0f;  // m, chute at least this far below the ceiling
 const float    CHUTE_MIN_AGL  = 30.0f;   // m, lowest safe deploy. backup timer aims here
 const float    GPS_LAG_S      = 0.3f;    // s, NAV-PVT latency to lead by. verify in flight
 const uint32_t T_GUIDE_MS     = 20000;   // hard cap on GUIDED
@@ -88,6 +91,9 @@ const float    QUAT_NORM_TOL  = 0.05f;   // bno quaternion further than this fro
 // body y = sensor X, body z = sensor Y: X/Y vs the fins UNVERIFIED
 const float Q_ENU_TO_NED[4]     = {0.0f, 0.70710678f, 0.70710678f, 0.0f};
 const float Q_BODY_TO_SENSOR[4] = {0.5f, -0.5f, -0.5f, -0.5f};
+// "zero set" trims the board's tilt in its mount: node held nose down on a vertical reference
+const float ZERO_MAX_DEG     = 15.0f;   // refuse a bigger trim: not nose down, or the board has come loose
+const float ZERO_STILL_RAD_S = 0.05f;   // must be this still to zero
 const uint32_t WDT_MS         = 1000;    // loop() must check in this often or the chip resets
 const uint32_t WDT_GROUND_MS  = 3000;    // while bluetooth is on (ground only): a stalled bt write blocks up to 1 s
 
@@ -103,7 +109,7 @@ const float CORR_R_LAUNCH = 300.0f;   // m, default radius around the launch poi
 const float CORR_R_LAND   = 500.0f;   // m, default radius around the target. placeholder
 const float CORR_R_MIN    = 50.0f;    // m, "c radius" limits
 const float CORR_R_MAX    = 5000.0f;
-const float CORR_MIN_AGL  = CHUTE_AGL + 50.0f;   // m, no corridor cut below this: the chute needs room
+const float CORR_CHUTE_GAP = 50.0f;   // m, no corridor cut below chute height + this: the chute needs room
 
 // flash log, both control.h structs + gps. 1 Hz straight to flash before release.
 // a 50 Hz ram buffer runs all the time; from LOG_PRE_MS before release until
@@ -117,7 +123,7 @@ const size_t   RING_HEAP_SPARE   = 24 * 1024;   // always left free
 const uint32_t LOG_PRE_MS    = 5000;
 const uint32_t T_LOG_TAIL_MS = 30000;
 const int      LOG_FILES_MAX = 100;
-const size_t   CMD_LEN       = 32;
+const size_t   CMD_LEN       = 64;
 const char    *BT_NAME       = "DRAGON";
 const int      BT_WRITE_TRIES  = 3;    // a full bluetooth queue blocks up to 1 s per try
 const uint32_t BT_RETRY_MS     = 20;   // wait before retrying a refused write
@@ -145,6 +151,8 @@ const float    GROUND_MAX_VACC  = 3.0f;     // m, only average fixes at least th
 const float    GROUND_STILL_VZ  = 0.5f;     // m/s doppler, faster = not sitting still
 const float    GROUND_BAND      = 4.0f;     // m, only follow drift this close to the reference
 const float    GROUND_TAU_S     = 30.0f;    // s, drift tracking time constant
+const int      GROUND_SET_N     = 100;      // "ground set": mean of about the last this many still fixes
+const int      GROUND_SET_MIN_N = 50;       // fewer = refuse
 
 // ---------------- globals ----------------
 Adafruit_BNO055 bno(55, 0x29, &Wire);
@@ -197,6 +205,7 @@ bool  accOk = false;
 bool  finSat = false;      // mixer or limits clamped a fin this tick
 volatile bool tetherOn = false;   // tether nichrome output is HIGH
 float lastRaw[10] = {};
+float qTrim[4] = {1.0f, 0.0f, 0.0f, 0.0f};   // mount tilt trim, true body -> nominal body. identity until "zero set"
 int   frozenN = 0;
 
 // release / chute
@@ -218,12 +227,14 @@ struct Persist {
   uint8_t  mode, groundValid, relAttempt;
   float    groundAlt, h_rel;
   float    releaseAgl;         // ceiling set on the ground
+  float    chuteAgl;           // chute height set on the ground
   uint32_t check;
 };
 RTC_NOINIT_ATTR Persist persist;
 const uint32_t PERSIST_MAGIC = 0x464C5433;
 bool recovered = false;
 float releaseAgl = RELEASE_AGL;   // ceiling: ram, back to RELEASE_AGL at power-on, kept across resets
+float chuteAgl = CHUTE_AGL;       // chute height: same rules as the ceiling
 void savePersist();   // used before its definition; pio doesn't auto-declare like the arduino ide
 void logNote(const char *fmt, ...);
 void btConsoleStop();
@@ -242,6 +253,7 @@ size_t logBytes = 0;
 char   logName[16];
 
 char   line[CMD_LEN];
+bool   lineLong = false;   // overran CMD_LEN: refused, never run cut short
 size_t line_len = 0;
 
 // console: usb always, bluetooth too while on the ground (off for good at ARMED).
@@ -283,6 +295,14 @@ void quatMul(const float a[4], const float b[4], float o[4]) {
   o[3] = a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0];
 }
 
+// o = q v q*, rotates v by q
+void quatRotate(const float q[4], const float v[3], float o[3]) {
+  float p[4] = {0.0f, v[0], v[1], v[2]}, c[4] = {q[0], -q[1], -q[2], -q[3]}, t[4], u[4];
+  quatMul(q, p, t);
+  quatMul(t, c, u);
+  o[0] = u[1]; o[1] = u[2]; o[2] = u[3];
+}
+
 void centerFins() {
   for (int i = 0; i < 4; i++) { fin[i] = 0; sv[i].writeMicroseconds(TRIM_US[i]); }
   cmd.d_roll = cmd.d_pitch = cmd.d_yaw = 0;
@@ -306,13 +326,17 @@ void readState() {
   // sensor -> body: body x = sensor z, body y = sensor x, body z = sensor y (see Q_BODY_TO_SENSOR)
   float qs[4] = {(float)qb.w(), (float)qb.x(), (float)qb.y(), (float)qb.z()};
   float qn = sqrtf(qs[0]*qs[0] + qs[1]*qs[1] + qs[2]*qs[2] + qs[3]*qs[3]);
-  float tmp[4];
+  float tmp[4], qnom[4];
   quatMul(Q_ENU_TO_NED, qs, tmp);
-  quatMul(tmp, Q_BODY_TO_SENSOR, st.quat);
+  quatMul(tmp, Q_BODY_TO_SENSOR, qnom);
+  quatMul(qnom, qTrim, st.quat);   // mount tilt trim
   if (qn > 0) for (int i = 0; i < 4; i++) st.quat[i] /= qn;
-  st.p = gyr.gyro.z;
-  st.q = gyr.gyro.x;
-  st.r = gyr.gyro.y;
+  float wn[3] = {gyr.gyro.z, gyr.gyro.x, gyr.gyro.y}, wb[3];   // rates in nominal body axes
+  float trimC[4] = {qTrim[0], -qTrim[1], -qTrim[2], -qTrim[3]};
+  quatRotate(trimC, wn, wb);
+  st.p = wb[0];
+  st.q = wb[1];
+  st.r = wb[2];
   st.qbar = 0;      // fill in once gps velocity works
   st.dt = DT;
   if (!isfinite(qn) || fabsf(qn - 1.0f) > QUAT_NORM_TOL) return;   // zeros or junk
@@ -367,6 +391,8 @@ uint32_t pvtN = 0;
 bool     groundValid = false;
 float    groundAlt = 0;
 double   groundSum = 0;
+float    gndShort = 0;    // running mean of recent still fixes, for "ground set"
+int      gndShortN = 0;
 int      groundN = 0;
 uint32_t t_goodSince = 0, t_lastGood = 0, t_avgStart = 0, t_groundUpd = 0;
 float    agl = NAN, vz = 0;    // vz up positive, doppler
@@ -541,12 +567,16 @@ void applyDynModel(uint32_t now) {
 void updateGround(float alt, uint32_t now) {
   // needs an unbroken good fix first, gaps under 5 s are ok
   if (t_goodSince == 0 || now - t_lastGood > 5000) {
-    t_goodSince = now; t_avgStart = 0; groundSum = 0; groundN = 0;
+    t_goodSince = now; t_avgStart = 0; groundSum = 0; groundN = 0; gndShortN = 0;
   }
   t_lastGood = now;
+  bool still = velGood && fabsf(vz) < GROUND_STILL_VZ && pvt.vAcc <= GROUND_MAX_VACC * 1000;
+  if (still) {   // mean of the first GROUND_SET_N, then a moving average of about that many
+    if (gndShortN < GROUND_SET_N) gndShortN++;
+    gndShort += (alt - gndShort) / gndShortN;
+  }
   if (now - t_goodSince < GROUND_SETTLE_MS) return;
 
-  bool still = velGood && fabsf(vz) < GROUND_STILL_VZ && pvt.vAcc <= GROUND_MAX_VACC * 1000;
   if (!groundValid) {
     if (t_avgStart == 0) t_avgStart = now;
     if (still) { groundSum += alt; groundN++; }
@@ -656,6 +686,29 @@ void printGps() {
     con.printf("ground settling %lu/%lu s\n", (unsigned long)((now - t_goodSince) / 1000), (unsigned long)(GROUND_SETTLE_MS / 1000));
   else
     con.printf("ground averaging %lu/%lu s, %d fixes\n", (unsigned long)((now - t_avgStart) / 1000), (unsigned long)(GROUND_AVG_MS / 1000), groundN);
+}
+
+void printGround() {
+  if (groundValid) con.printf("ground ref %.2f m MSL", groundAlt);
+  else             con.printf("ground ref none");
+  if (gndShortN > 0) con.printf(", live %.2f m MSL (%d fixes)\n", gndShort, gndShortN);
+  else               con.println(", live none (needs a good, still fix)");
+}
+
+// "ground set": ground reference = mean of the recent still fixes, now
+void setGround() {
+  if (mode != STANDBY) { con.println("ERR ground set only in standby"); return; }
+  if (!gpsGood || gndShortN < GROUND_SET_MIN_N) {
+    con.printf("ERR ground set needs a good gps fix held still for ~%d s (%d of %d fixes)\n",
+               GROUND_SET_MIN_N / 10, gndShortN, GROUND_SET_MIN_N);
+    return;
+  }
+  groundAlt = gndShort;
+  groundValid = true;
+  t_groundUpd = millis();
+  savePersist();
+  printGround();
+  logNote("# ground,set,%.2f,%d", groundAlt, gndShortN);
 }
 
 // ---------------- landing target ----------------
@@ -831,10 +884,36 @@ void setCeiling(const char *a) {
     con.printf("ERR ceiling <m>, %.0f to %.0f m AGL\n", CEILING_MIN_AGL, CEILING_MAX_AGL);
     return;
   }
+  if (m < chuteAgl + CHUTE_CEIL_GAP) {
+    con.printf("ERR ceiling must be at least %.0f m above the chute height (%.0f m)\n", CHUTE_CEIL_GAP, chuteAgl);
+    return;
+  }
   releaseAgl = m;
   savePersist();   // a reset on the way up keeps it
   printCeiling();
   logNote("# ceiling,%.0f,%lu", releaseAgl, (unsigned long)millis());
+}
+
+void printChute() {
+  con.printf("chute %.0f m AGL (deploy height)%s\n", chuteAgl, chuteAgl == CHUTE_AGL ? ", default" : "");
+}
+
+// "chute <m>": ram only, back to CHUTE_AGL every power-on
+void setChute(const char *a) {
+  char *e = nullptr;
+  float m = strtof(a, &e);
+  if (*e || !(m >= CHUTE_SET_MIN && m <= CHUTE_SET_MAX)) {
+    con.printf("ERR chute <m>, %.0f to %.0f m AGL\n", CHUTE_SET_MIN, CHUTE_SET_MAX);
+    return;
+  }
+  if (m > releaseAgl - CHUTE_CEIL_GAP) {
+    con.printf("ERR chute must be at least %.0f m below the ceiling (%.0f m)\n", CHUTE_CEIL_GAP, releaseAgl);
+    return;
+  }
+  chuteAgl = m;
+  savePersist();
+  printChute();
+  logNote("# chute_agl,%.0f,%lu", chuteAgl, (unsigned long)millis());
 }
 
 void setCanopyOffset(const char *a) {
@@ -852,6 +931,66 @@ void setFinMode(const char *a) {
   finMode = (FinMode)m;
   printFinMode();
   logNote("# fin_mode,%s,%lu", FIN_MODE_NAME[finMode], (unsigned long)millis());
+}
+
+// ---------------- imu zero (mount tilt trim) ----------------
+// own nvs namespace. only valid while the board stays put in its mount
+float zeroDeg() { return 2.0f * acosf(fminf(fabsf(qTrim[0]), 1.0f)) * 57.29578f; }
+
+void loadZero() {
+  float q[4];
+  prefs.begin("imuzero", true);
+  bool have = prefs.getBytesLength("q") == sizeof q && prefs.getBytes("q", q, sizeof q) == sizeof q;
+  prefs.end();
+  float n = have ? sqrtf(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]) : 0.0f;
+  if (!have || !isfinite(n) || fabsf(n - 1.0f) > QUAT_NORM_TOL ||
+      2.0f * acosf(fminf(fabsf(q[0]) / n, 1.0f)) * 57.29578f > ZERO_MAX_DEG) {
+    if (have) con.println("imu zero saved but bad, ignored");
+    return;
+  }
+  for (int i = 0; i < 4; i++) qTrim[i] = q[i] / n;
+}
+
+void printZero() {
+  if (zeroDeg() < 0.01f) con.println("imu zero none (zero set: hold nose down on a vertical reference)");
+  else con.printf("imu zero %.1f deg of mount tilt removed\n", zeroDeg());
+}
+
+// nose down now = tilt 0 from here on. trims tilt only, not roll about the nose
+void setZero() {
+  if (!st.valid) { con.println("ERR imu not valid"); return; }
+  if (st.p * st.p + st.q * st.q + st.r * st.r > ZERO_STILL_RAD_S * ZERO_STILL_RAD_S) {
+    con.println("ERR hold still"); return;
+  }
+  // attitude without the old trim, then straight down (ned +z) in those body axes
+  float c[4] = {qTrim[0], -qTrim[1], -qTrim[2], -qTrim[3]}, qn[4], qc[4], d[3];
+  const float down[3] = {0.0f, 0.0f, 1.0f};
+  quatMul(st.quat, c, qn);
+  qc[0] = qn[0]; qc[1] = -qn[1]; qc[2] = -qn[2]; qc[3] = -qn[3];
+  quatRotate(qc, down, d);
+  float ang = acosf(fmaxf(-1.0f, fminf(1.0f, d[0]))) * 57.29578f;
+  if (!(ang <= ZERO_MAX_DEG)) {
+    con.printf("ERR nose %.1f deg from straight down, max %.0f: hold it nose down on a vertical reference\n", ang, ZERO_MAX_DEG);
+    return;
+  }
+  // shortest rotation taking body x to d
+  float q[4] = {1.0f + d[0], 0.0f, -d[2], d[1]};
+  float n = sqrtf(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
+  for (int i = 0; i < 4; i++) qTrim[i] = q[i] / n;
+  prefs.begin("imuzero", false);
+  prefs.putBytes("q", qTrim, sizeof qTrim);
+  prefs.end();
+  printZero();
+  logNote("# imu_zero,set,%.2f,%.6f,%.6f,%.6f,%.6f", zeroDeg(), qTrim[0], qTrim[1], qTrim[2], qTrim[3]);
+}
+
+void clearZero() {
+  qTrim[0] = 1.0f; qTrim[1] = qTrim[2] = qTrim[3] = 0.0f;
+  prefs.begin("imuzero", false);
+  prefs.clear();
+  prefs.end();
+  printZero();
+  logNote("# imu_zero,cleared");
 }
 
 // ---------------- bno calibration ----------------
@@ -936,7 +1075,8 @@ void goCheck() {
   if (isfinite(dist)) con.printf("  target %.0f m away, bearing %.0f deg%s\n", dist, brg,
                                  dist > GO_TARGET_MAX_M ? "  CHECK: from another site?" : "");
   else con.println("  target distance unknown: no gps fix");
-  con.printf("  ceiling %.0f m AGL (cut altitude)\n", releaseAgl);
+  con.printf("  ceiling %.0f m AGL (cut altitude), chute %.0f m AGL\n", releaseAgl, chuteAgl);
+  con.printf("  imu zero %.1f deg\n", zeroDeg());
   if (releaseAgl > RELEASE_AGL + 100.0f) con.println("  warning: ceiling above the paper's 500 +- 100 m: the backup chute timer may fire above 100 m (notes, SIL R1)");
   if (corridorOn()) {
     float ln = NAN, le = NAN;
@@ -1163,9 +1303,10 @@ void eraseLogs() {
 
 // ---------------- flight sequence ----------------
 uint32_t persistCheck(const Persist &p) {
-  uint32_t g, h, c; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4); memcpy(&c, &p.releaseAgl, 4);
+  uint32_t g, h, c, k; memcpy(&g, &p.groundAlt, 4); memcpy(&h, &p.h_rel, 4); memcpy(&c, &p.releaseAgl, 4);
+  memcpy(&k, &p.chuteAgl, 4);
   return p.magic ^ ((uint32_t)p.mode << 8) ^ ((uint32_t)p.groundValid << 16) ^
-         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ (c * 5u) ^ 0xA5A5A5A5u;
+         ((uint32_t)p.relAttempt << 24) ^ g ^ (h * 3u) ^ (c * 5u) ^ (k * 7u) ^ 0xA5A5A5A5u;
 }
 
 void savePersist() {
@@ -1176,6 +1317,7 @@ void savePersist() {
   persist.groundAlt = groundAlt;
   persist.h_rel = h_rel;
   persist.releaseAgl = releaseAgl;
+  persist.chuteAgl = chuteAgl;
   persist.check = persistCheck(persist);
 }
 
@@ -1276,7 +1418,7 @@ void runControl() {
     latlonToNE(tgt_lat, tgt_lon, pvt.lat * 1e-7, pvt.lon * 1e-7, gi.rel_n, gi.rel_e);
     gi.vel_n = pvt.velN * 1e-3f; gi.vel_e = pvt.velE * 1e-3f; gi.vel_d = pvt.velD * 1e-3f;
     gi.h_agl = isfinite(h_est) ? h_est : agl;   // drop estimate updates every tick, gps agl at 10 Hz
-    gi.h_chute = CHUTE_AGL;
+    gi.h_chute = chuteAgl;
     gi.wind_n = windN; gi.wind_e = windE; gi.wind_valid = windValid;
     gi.canopy_offset = canopyOffset;
     GuidanceOut gout = guidanceUpdate(gi);
@@ -1319,7 +1461,7 @@ void tick(uint32_t now) {
         armN = (agl < 0.5f * ARM_AGL) ? armN + 1 : 0;
         if (armN >= ARM_CONFIRM_N) { armN = 0; setMode(STANDBY, now); break; }
         relN = (agl >= releaseAgl) ? relN + 1 : 0;
-        outN = (agl >= CORR_MIN_AGL && !insideCorridor()) ? outN + 1 : 0;
+        outN = (agl >= chuteAgl + CORR_CHUTE_GAP && !insideCorridor()) ? outN + 1 : 0;
       }
       // cut the tether at release height, or early if the balloon drifts out of the corridor.
       // no fall after a cut = cut again
@@ -1338,8 +1480,8 @@ void tick(uint32_t now) {
       integrateDrop(now);
       h_est = h_rel - drop;
       // lead by the gps latency, velD is that old
-      if (h_est - fmaxf(velDown(now), 0.f) * GPS_LAG_S <= CHUTE_AGL) { fireChute(CC_DROP); enterChute(now); break; }
-      if (fix && agl + fminf(vz, 0.f) * GPS_LAG_S <= CHUTE_AGL)    { fireChute(CC_GPS);  enterChute(now); break; }
+      if (h_est - fmaxf(velDown(now), 0.f) * GPS_LAG_S <= chuteAgl) { fireChute(CC_DROP); enterChute(now); break; }
+      if (fix && agl + fminf(vz, 0.f) * GPS_LAG_S <= chuteAgl)    { fireChute(CC_GPS);  enterChute(now); break; }
       if (now - t_rel >= t_backup_ms)                                 { fireChute(CC_TIMER); enterChute(now); break; }
       runControl();
       break;
@@ -1378,6 +1520,13 @@ void help() {
                  "m        imu calibration status\n"
                  "m save   save calibration (all four must read 3), loaded at every boot\n"
                  "m clear  forget saved calibration\n"
+                 "ground   ground reference and the live gps average\n"
+                 "ground set  ground reference = live average now (standby, good fix, held still)\n"
+                 "chute    show chute deploy height\n"
+                 "chute <m>  set it, 60 to 300 m AGL, at least 100 m below the ceiling. back to 100 at power-on\n"
+                 "zero     show imu mount tilt trim\n"
+                 "zero set node held nose down on a vertical reference: that reads tilt 0 from now on\n"
+                 "zero clear  remove the trim\n"
                  "go       launch check: hold unless it says GO\n"
                  "ceiling [m]  show or set the cut altitude, m AGL (500 every power-on)\n"
                  "drift on | drift off   parachute wind offset: guide aims upwind for drift under the parachute (off every power-on)\n"
@@ -1415,6 +1564,18 @@ void handleLine(char *s) {
     else if (!strcmp(a, "clear")) clearMagCal();
     else con.println("ERR m | m save | m clear");
   }
+  else if (!strcmp(c, "ground")) {
+    if (!a) printGround();
+    else if (!strcmp(a, "set")) setGround();
+    else con.println("ERR ground | ground set");
+  }
+  else if (!strcmp(c, "chute")) { if (!a) printChute(); else setChute(a); }
+  else if (!strcmp(c, "zero")) {
+    if (!a) printZero();
+    else if (!strcmp(a, "set")) setZero();
+    else if (!strcmp(a, "clear")) clearZero();
+    else con.println("ERR zero | zero set | zero clear");
+  }
   else if (!strcmp(c, "go")) goCheck();
   else if (!strcmp(c, "ceiling")) { if (!a) printCeiling(); else setCeiling(a); }
   else if (!strcmp(c, "drift")) { if (!a) printFinMode(); else setCanopyOffset(a); }
@@ -1428,11 +1589,13 @@ void handleLine(char *s) {
 void feedLine(char ch) {
   if (ch == '\r' || ch == '\n') {
     line[line_len] = 0;
-    handleLine(line);
+    if (lineLong) con.printf("ERR line longer than %u characters, ignored\n", (unsigned)(CMD_LEN - 1));
+    else handleLine(line);
     line_len = 0;
+    lineLong = false;
   } else if (line_len < CMD_LEN - 1) {
     line[line_len++] = ch;
-  }
+  } else lineLong = true;
 }
 
 void readSerial() {
@@ -1466,6 +1629,7 @@ void recoverFromReset(uint32_t now) {
   h_rel = persist.h_rel;
   relAttempt = persist.relAttempt;
   if (persist.releaseAgl >= CEILING_MIN_AGL && persist.releaseAgl <= CEILING_MAX_AGL) releaseAgl = persist.releaseAgl;
+  if (persist.chuteAgl >= CHUTE_SET_MIN && persist.chuteAgl <= CHUTE_SET_MAX) chuteAgl = persist.chuteAgl;
   Mode m = (Mode)persist.mode;
   con.printf("RECOVERY from %s\n", MODE_NAME[m]);
   switch (m) {
@@ -1524,6 +1688,8 @@ void setup() {
   if (bno.begin()) { delay(1000); imu_ok = true; con.println("bno ok"); }
   else con.println("bno FAIL");
   loadMagCal();
+  loadZero();
+  printZero();
 
   gpsSerial.setRxBufferSize(1024);
   gpsSerial.begin(GPS_BAUD, SERIAL_8N1, PIN_GPSRX, PIN_GPSTX);
@@ -1536,6 +1702,7 @@ void setup() {
   ringInit();
   logOpen();
   logNote("# mag_cal,%s", magCalLoaded ? "loaded" : "not loaded");
+  logNote("# imu_zero,%.2f,%.6f,%.6f,%.6f,%.6f", zeroDeg(), qTrim[0], qTrim[1], qTrim[2], qTrim[3]);
 
   controlInit();
 

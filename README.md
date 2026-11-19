@@ -85,7 +85,7 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
 - *Leaves:* AGL ≥ 20 m (`ARM_AGL`) for 3 fixes → **ARMED**. Free fall before the ground reference exists → **CHUTE** (power blip right after release).
 
 **ARMED**: on the tether, climbing.
-- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Also cuts early when 3 fixes in a row fall outside the corridor at or above 150 m AGL (below). Never cuts while the IMU is invalid.
+- *Does:* fins centered. At AGL ≥ the ceiling (500 m `RELEASE_AGL` by default; `ceiling <m>` sets 200–1609 m on the ground, back to 500 at power-on, kept across a reset) for 3 fixes, fires the tether nichrome for 0.5 s (`T_REL_PULSE_MS`). No fall within 1.5 s (`T_REL_RETRY_MS`) → fires again, 2 tries total (`REL_ATTEMPTS`). Also cuts early when 3 fixes in a row fall outside the corridor at or above the chute height + 50 m (below). Never cuts while the IMU is invalid.
 - *Leaves:* free fall, or GPS descent faster than 8 m/s (`GPS_DESCENT_VZ`) → **GUIDED**. This is the same whether we cut the tether, it broke, or a late cut finally burned through. AGL below 10 m for 3 fixes → back to **STANDBY**.
 
 **GUIDED**: falling, steering.
@@ -94,8 +94,8 @@ STANDBY ─► ARMED ─► GUIDED ─► CHUTE ─► LANDED
   - `stabilize`: `controlUpdate()` holds the nose straight down.
   - `guide`: guidance sets the nose direction (not written yet). Needs a valid IMU, magnetometer calibration loaded, a marked target and a GPS 3D fix; without them it flies as `stabilize`. `f` says what's missing.
 - *Leaves → CHUTE* at the first of:
-  1. Drop estimate: release height − drop ≤ 100 m (`CHUTE_AGL`), looking 0.3 s ahead (`GPS_LAG_S`) for GPS delay.
-  2. GPS altitude ≤ 100 m AGL, same look-ahead.
+  1. Drop estimate: release height − drop ≤ the chute height (100 m `CHUTE_AGL` by default; `chute <m>` sets 60–300 m on the ground, back to 100 at power-on, kept across a reset), looking 0.3 s ahead (`GPS_LAG_S`) for GPS delay.
+  2. GPS altitude ≤ the chute height, same look-ahead.
   3. The backup timer (see below), capped at 20 s (`T_GUIDE_MS`).
 
 **CHUTE**: chute nichrome on for 0.8 s (`T_CHUTE_MS`), fins centered → **LANDED**.
@@ -112,7 +112,7 @@ The chute fires at most once. Both nichrome outputs are switched off by their ow
 
 ### Ground commands
 
-Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `drift on|off` parachute wind offset, `ceiling [m]` cut altitude, `c` / `c launch here` / `c launch <lat> <lon>` / `c radius <launch m> <target m>` / `c clear` corridor (saved, survives power-off), `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Step by step: `USAGE.md`.
+Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `t` / `t here` / `t <lat> <lon>` / `t clear` landing target (saved, survives power-off), `f` fin mode, `m` IMU calibration, `zero` / `zero set` / `zero clear` IMU mount tilt trim (saved), `drift on|off` parachute wind offset, `ceiling [m]` cut altitude, `chute [m]` chute height (60–300 m, RAM like the ceiling), `ground` / `ground set` ground reference, `c` / `c launch here` / `c launch <lat> <lon>` / `c radius <launch m> <target m>` / `c clear` corridor (saved, survives power-off), `go` launch check, `g` GPS and arm status, `l` list logs, `d [n]` dump a log, `x` erase logs. Lines over 63 characters are refused with `ERR`, never run cut short. A launch profile (`profiles/*.txt`) is a list of these commands. Step by step: `USAGE.md`.
 
 ## Control layer rules
 
@@ -125,7 +125,7 @@ Over USB or Bluetooth (`DRAGON`, on until it arms), in STANDBY or LANDED only: `
 
 `guidanceUpdate()` runs every tick in `guide` mode and sets `ref.nose_des`. It steers on the **predicted landing point**, not the current position:
 
-1. Height left to steer: `h_go = h − CHUTE_AGL`. Time left: `t_go = h_go / v_down`, with `v_down` floored at 10 m/s just after release.
+1. Height left to steer: `h_go = h − chute height`. Time left: `t_go = h_go / v_down`, with `v_down` floored at 10 m/s just after release.
 2. Where the chute would open with no more steering: position + horizontal velocity × `t_go`.
 3. Aim point: the target, or, with the parachute wind offset on (`drift on`), upwind of it by wind × time under the parachute.
 4. Miss = aim − predicted point. Inside 5 m: straight down.
@@ -135,7 +135,7 @@ How much side force the real vehicle gets per degree of tilt is still open (note
 
 ### Corridor
 
-A geofence for the ascent. Draw a disc around the launch point (`r_launch`, 300 m by default) and one around the landing target (`r_land`, 500 m), and join them with the two outer tangent lines. In ARMED, if 3 GPS fixes in a row fall outside that shape at or above 150 m AGL (`CORR_MIN_AGL` = `CHUTE_AGL` + 50 m), the tether is cut where the balloon is and the node guides itself to the target. Below 150 m it never cuts, so the chute always has room to open; a balloon outside the corridor lower down is cut once it climbs past 150 m. The corridor is off until `c launch` is set, and it needs a marked target.
+A geofence for the ascent. Draw a disc around the launch point (`r_launch`, 300 m by default) and one around the landing target (`r_land`, 500 m), and join them with the two outer tangent lines. In ARMED, if 3 GPS fixes in a row fall outside that shape at or above the chute height + 50 m (`CORR_CHUTE_GAP`; 150 m AGL by default), the tether is cut where the balloon is and the node guides itself to the target. Below that it never cuts, so the chute always has room to open; a balloon outside the corridor lower down is cut once it climbs past it. The corridor is off until `c launch` is set, and it needs a marked target.
 
 `inCorridor()` in `guidance.cpp` does the test. The shape is every disc centred on the segment target → launch, its radius changing linearly from `r_land` to `r_launch`. `gap(t) = |p − c(t)| − r(t)` is convex in t, so the closest disc has a closed form: `t = (u + v·Δr / √(d² − Δr²)) / d`, clamped to 0…1, where u is the distance along the line, v the distance off it, d the launch-to-target distance and Δr = `r_launch − r_land`. NaN, no fix or corridor off all count as inside, so it never cuts without evidence. `go` gives NO-GO when the pad is outside the corridor, which catches a launch point left over from another site.
 
