@@ -7,7 +7,7 @@ Development (tests, simulator, notes) is on `develop` and `master`.
 
 1. Copy `profiles/example.txt` to `profiles/<site>.txt`. Set the landing target, the expected launch point, the geofence radii, the ceiling, the chute height, the steering (`f guide`) and the wind offset. Every line is explained in the file.
 2. Satellite map, with internet: `python3 webui/fetch_tiles.py <lat> <lon>` with the launch site's coordinates. Commit `webui/tiles/` and the profile.
-3. Flash the board, with the battery connected: `pio run -e flight -t upload`.
+3. Flash the board over USB **with the battery disconnected**: `pio run -e flight -t upload`. Unplug USB before reconnecting the battery. Battery and USB together is only safe if the board has a diode between USB 5 V and VIN (see `USAGE.md`).
 4. Charge the battery.
 
 ## At the site

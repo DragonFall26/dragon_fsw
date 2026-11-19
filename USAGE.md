@@ -20,7 +20,9 @@ sudo usermod -aG dialout $USER   # then log out and back in
 
 ## Load the flight code
 
-This branch has only the flight sketch: `pio run -e flight -t upload`. Keep the battery connected while USB is plugged in: USB power alone can brown the board out.
+This branch has only the flight sketch: `pio run -e flight -t upload`.
+
+**Flash with the battery disconnected.** The 2S pack (up to 8.4 V) feeds VIN. If the board has no diode between USB 5 V and VIN, battery and USB together push 8.4 V into the laptop's USB port. To check: battery on, USB unplugged, measure the USB connector's 5 V pin to GND. About 0 V: diode present, both together is safe. About 8 V: never plug USB in with the battery connected. USB alone can brown out once the flight code runs (Bluetooth start); flashing itself is fine on USB.
 
 Run these from the repo root. Add `-t monitor` to open the serial monitor after flashing. With more than one board plugged in, add `--upload-port /dev/ttyUSB0`.
 
