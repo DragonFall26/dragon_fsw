@@ -1,0 +1,31 @@
+# DRAGON launch profile. Copy this file, rename it for the site, edit the numbers.
+# Every line is a board command, exactly what you'd type in bt_term.py.
+# "#" starts a comment. Lines are sent top to bottom.
+#
+# Send it:   /usr/bin/python3 bt_term.py --file profiles/<name>.txt
+# or pick it on the first page of the web UI (Simple mode), which fills in the steps.
+#
+# Ceiling, chute, fins and drift live in the board's RAM: a power cycle puts them back
+# to 500 m / 100 m / static / off. Send the profile again after any power cycle.
+# The launch check in the web UI compares the board against the profile.
+
+# landing target, decimal degrees
+t 30.0000000 -97.0000000
+
+# launch point. Usually replaced on the day with "c launch here" (live GPS)
+c launch 30.0100000 -97.0000000
+
+# geofence radius around launch, then around the landing target, m (50 to 5000)
+c radius 300 500
+
+# tether cut, m above ground (200 to 1609)
+ceiling 500
+
+# chute deploy height, m above ground (60 to 300, at least 100 below the ceiling)
+chute 100
+
+# fins: guide (steer to the target), stabilize (hold nose down), centered (static)
+f guide
+
+# parachute wind offset: aim upwind so the chute drifts onto the target
+drift off

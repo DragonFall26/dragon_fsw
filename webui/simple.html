@@ -1,0 +1,882 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DRAGON launch</title>
+<style>
+:root {
+  --bg: #f4f4f1; --panel: #ffffff; --ink: #1b1d20; --dim: #62666c; --line: #d9d9d4; --soft: #ececE8;
+  --go: #1d7f46; --nogo: #bf3528; --warn: #a86c12; --accent: #2a59ad; --accent-ink: #ffffff;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #131518; --panel: #1c1f23; --ink: #e8e8e5; --dim: #9ca1a7; --line: #30343a; --soft: #262a2f;
+          --go: #45b874; --nogo: #e8604f; --warn: #e2a748; --accent: #7ea4ee; --accent-ink: #0d1117;
+          color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line);
+         background: var(--panel); flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; letter-spacing: .05em; }
+header .meta { color: var(--dim); font-size: 14px; }
+header .sp { flex: 1; }
+header a { color: var(--accent); font-size: 14px; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--nogo); margin-right: 6px; vertical-align: 0; }
+.dot.on { background: var(--go); }
+.wrap { display: grid; grid-template-columns: 230px 1fr; gap: 24px; max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }
+@media (max-width: 760px) { .wrap { grid-template-columns: 1fr; } nav ol { display: flex; flex-wrap: wrap; gap: 4px; } nav li { flex: 0 0 auto; } }
+nav ol { list-style: none; margin: 0; padding: 0; }
+nav li button { all: unset; display: flex; gap: 10px; align-items: center; width: 100%; padding: 7px 10px; border-radius: 8px;
+                cursor: pointer; color: var(--dim); font-size: 15px; box-sizing: border-box; }
+nav li button:disabled { cursor: default; opacity: .5; }
+nav li button.cur { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+nav li i { font-style: normal; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+           background: var(--soft); font-size: 13px; flex: 0 0 auto; }
+nav li.done i { background: var(--go); color: #fff; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+.card + .card { margin-top: 16px; }
+h2 { font-size: 26px; margin: 0 0 6px; }
+h3 { font-size: 17px; margin: 0 0 4px; }
+p.lead { color: var(--dim); margin: 0 0 18px; max-width: 60ch; }
+p.help { color: var(--dim); margin: 4px 0 12px; font-size: 14.5px; max-width: 62ch; }
+.big { font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.big small { font-size: 18px; font-weight: 500; color: var(--dim); margin-left: 6px; }
+.state { border-radius: 10px; padding: 14px 16px; background: var(--soft); margin: 10px 0; }
+.state b { display: block; font-size: 19px; }
+.state span { color: var(--dim); font-size: 14.5px; }
+.state.ok { background: color-mix(in srgb, var(--go) 15%, var(--panel)); } .state.ok b { color: var(--go); }
+.state.bad { background: color-mix(in srgb, var(--nogo) 14%, var(--panel)); } .state.bad b { color: var(--nogo); }
+.state.wait b { color: var(--warn); }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin: 10px 0; }
+label.f { display: flex; flex-direction: column; gap: 3px; font-size: 13.5px; color: var(--dim); }
+input, select { font: inherit; font-size: 17px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+                background: var(--bg); color: var(--ink); width: 11em; font-variant-numeric: tabular-nums; }
+input.n { width: 7em; }
+input.live { border-color: color-mix(in srgb, var(--go) 60%, var(--line)); }
+button { font: inherit; font-size: 16px; border: 1px solid var(--line); background: var(--soft); color: var(--ink);
+         border-radius: 8px; padding: 9px 16px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.sel { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.link { all: unset; color: var(--accent); cursor: pointer; font-size: 14.5px; text-decoration: underline; }
+.sends { font: 12.5px ui-monospace, monospace; color: var(--dim); margin-top: 4px; }
+.sends code { background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+.res { font-size: 14.5px; margin-top: 6px; min-height: 1.2em; }
+.res.ok { color: var(--go); } .res.err { color: var(--nogo); }
+.foot { display: flex; justify-content: space-between; align-items: center; margin-top: 22px; gap: 10px; flex-wrap: wrap; }
+.sect { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 18px; }
+.meters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+.meter { background: var(--soft); border-radius: 8px; padding: 8px 10px; }
+.meter span { font-size: 13px; color: var(--dim); display: block; }
+.meter .bars { display: flex; gap: 3px; margin-top: 5px; }
+.meter .bars div { flex: 1; height: 8px; border-radius: 2px; background: var(--line); }
+.meter .bars div.on { background: var(--go); }
+ol.how { margin: 6px 0 0; padding-left: 20px; color: var(--dim); font-size: 14.5px; }
+.choices { display: grid; gap: 10px; }
+.choice { all: unset; display: block; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; cursor: pointer; box-sizing: border-box; }
+.choice:hover { border-color: var(--accent); }
+.choice.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.choice b { font-size: 18px; } .choice .tag { font-size: 12px; color: var(--accent); margin-left: 8px; font-weight: 600; }
+.choice span { display: block; color: var(--dim); font-size: 14.5px; margin-top: 2px; }
+.map { width: 100%; aspect-ratio: 16 / 10; border-radius: 10px; background: var(--soft); display: block; margin-top: 10px; }
+table.rev { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 8px; }
+table.rev td, table.rev th { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.rev th { font-size: 13px; color: var(--dim); font-weight: 500; }
+table.rev td:first-child { color: var(--dim); white-space: nowrap; }
+.ok { color: var(--go); } .bad { color: var(--nogo); } .warn { color: var(--warn); }
+#banner { display: none; margin: 0 0 16px; }
+#banner.show { display: block; }
+.gobox { border-radius: 12px; padding: 22px; text-align: center; background: var(--soft); }
+.gobox .word { font-size: 64px; font-weight: 800; letter-spacing: .05em; }
+.gobox.go { background: color-mix(in srgb, var(--go) 16%, var(--panel)); } .gobox.go .word { color: var(--go); }
+.gobox.nogo { background: color-mix(in srgb, var(--nogo) 14%, var(--panel)); } .gobox.nogo .word { color: var(--nogo); }
+ul.reasons { margin: 12px 0 0; padding: 0; list-style: none; }
+ul.reasons li { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 18px; font-variant-numeric: tabular-nums; }
+.kv span:nth-child(odd) { color: var(--dim); }
+.profbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 15px; }
+.profbar select { width: auto; font-size: 15px; padding: 6px 8px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DRAGON launch</h1>
+  <span class="meta"><span id="dot" class="dot"></span><span id="conn">connecting</span></span>
+  <span class="meta">board: <b id="bmode">-</b></span>
+  <span class="sp"></span>
+  <span class="meta">Simple mode</span>
+  <a href="/advanced" id="toadv">Advanced mode</a>
+</header>
+
+<div class="wrap">
+  <nav><ol id="steps"></ol></nav>
+  <main>
+    <div id="banner" class="state bad"><b id="bannerT"></b><span id="bannerS"></span>
+      <div class="row"><button id="reapply">Send the settings again</button></div></div>
+
+    <!-- 1 gps + imu -->
+    <section data-step="gps">
+      <div class="card">
+        <div class="profbar">Launch profile
+          <select id="profsel"><option value="">none</option></select>
+          <span class="meta" id="profnote">Made the day before (profiles/ folder). It fills in the pages; you still press Set on each.</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>GPS and sensors</h2>
+        <p class="lead">Put DRAGON outside with a clear view of the sky and wait here. Both boxes need to turn green.</p>
+        <h3>GPS</h3>
+        <div id="gpsState" class="state wait"><b>Waiting for the board</b><span></span></div>
+        <div class="sect">
+          <h3>IMU calibration</h3>
+          <div id="calState" class="state wait"><b>Checking</b><span></span></div>
+          <div id="calHow">
+            <div class="meters" id="meters"></div>
+            <ol class="how">
+              <li>Move DRAGON slowly in a figure 8 in the air until <b>mag</b> fills up.</li>
+              <li>Hold it still in 6 positions (nose up, nose down, each side down), 3–5 s each, until <b>accel</b> fills up.</li>
+              <li>When all four are full, press Save. It is kept from then on.</li>
+            </ol>
+            <div class="row"><button id="calSave">Save calibration</button></div>
+            <div class="sends">sends: <code>m save</code></div>
+            <div class="res" id="calRes"></div>
+          </div>
+        </div>
+        <div class="foot"><button class="link" id="gpsSkip">Continue without calibration</button>
+          <button class="primary" data-next>Next</button></div>
+      </div>
+    </section>
+
+    <!-- 2 ground -->
+    <section data-step="ground" hidden>
+      <div class="card">
+        <h2>Ground zero</h2>
+        <p class="lead">The height of the launch pad. DRAGON measures every height from here: arming at 20 m, the tether cut and the parachute. Set it with DRAGON sitting still on the pad.</p>
+        <div class="big" id="gLive">-<small>m above sea level</small></div>
+        <p class="help" id="gLiveSub">Average of the GPS altitude while DRAGON sits still. Keeps updating.</p>
+        <div class="row"><button class="primary" id="gSet">Set ground zero</button></div>
+        <div class="sends">sends: <code>ground set</code></div>
+        <div class="res" id="gRes"></div>
+        <div class="foot"><button data-back>Back</button><button class="primary" data-next>Next</button></div>
+      </div>
+    </section>
+
+    <!-- 3 ceiling -->
+    <section data-step="ceiling" hidden>
+      <div class="card">
+        <h2>Flight ceiling</h2>
+        <p class="lead">This is the altitude above ground level at which the tether is severed. DRAGON then falls free, steers, and opens its parachute.</p>
+        <div class="row"><label class="f">ceiling, m above ground<input id="ceilIn" class="n" inputmode="numeric"></label>
+          <button class="primary" id="ceilSet">Set</button></div>
+        <p class="help">200 to 1609 m. The plan is 500 m. Above 600 m the backup parachute timer gets less accurate.</p>
+        <div class="sends">sends: <code id="ceilCmd">ceiling 500</code></div>
+        <div class="res" id="ceilRes"></div>
+        <div class="foot"><button data-back>Back</button><button class="primary" data-next>Next</button></div>
+      </div>
+    </section>
+
+    <!-- 4 site -->
+    <section data-step="site" hidden>
+      <div class="card">
+        <h2>Launch site and landing target</h2>
+        <h3>Launch position</h3>
+        <p class="help" id="lHelp">Filled in from DRAGON's GPS and kept up to date until you press Set. You can also type it.</p>
+        <div class="row">
+          <label class="f">latitude<input id="lLat"></label>
+          <label class="f">longitude<input id="lLon"></label>
+          <button class="primary" id="lSet">Set</button>
+          <button id="lLive" hidden>Use live GPS again</button>
+        </div>
+        <div class="sends">sends: <code id="lCmd">c launch …</code></div>
+        <div class="res" id="lRes"></div>
+
+        <div class="sect">
+          <h3>Landing target</h3>
+          <p class="help">Where DRAGON should land, in decimal degrees.</p>
+          <div class="row">
+            <label class="f">latitude<input id="tLat"></label>
+            <label class="f">longitude<input id="tLon"></label>
+            <button class="primary" id="tSet">Set</button>
+          </div>
+          <div class="sends">sends: <code id="tCmd">t …</code></div>
+          <div class="res" id="tRes"></div>
+        </div>
+
+        <div class="sect">
+          <h3>Geofence</h3>
+          <p class="help">A safe area: a circle around the launch, a circle around the landing target, and the band joining them. If the balloon drifts outside it after arming, DRAGON cuts the tether early and steers to the target. Defaults grow with the ceiling.</p>
+          <div class="row">
+            <label class="f">radius around launch, m<input id="rL" class="n" inputmode="numeric"></label>
+            <label class="f">radius around target, m<input id="rT" class="n" inputmode="numeric"></label>
+            <button class="primary" id="rSet">Set</button>
+          </div>
+          <p class="help" id="rHelp"></p>
+          <div class="sends">sends: <code id="rCmd">c radius …</code></div>
+          <div class="res" id="rRes"></div>
+        </div>
+        <svg class="map" id="map1" viewBox="0 0 800 500" aria-label="map of launch, target and geofence, north up"></svg>
+        <div class="row" style="margin-top:4px"><label class="meta" style="font-size:14px"><input type="checkbox" class="satbox" style="width:auto"> satellite background (if downloaded)</label></div>
+        <div class="foot"><button data-back>Back</button><button class="primary" data-next>Next</button></div>
+      </div>
+    </section>
+
+    <!-- 5 fins -->
+    <section data-step="fins" hidden>
+      <div class="card">
+        <h2>Steering</h2>
+        <p class="lead">What the fins do during the fall. Pick one.</p>
+        <div class="choices">
+          <button class="choice" data-fin="guide"><b>Guide</b><i class="tag">normal flight</i>
+            <span>Steers toward the landing target. Needs the IMU calibration and a landing target.</span></button>
+          <button class="choice" data-fin="stabilize"><b>Stabilize</b>
+            <span>Holds the nose straight down. No steering toward the target.</span></button>
+          <button class="choice" data-fin="centered"><b>Static</b>
+            <span>Fins locked straight. No control at all; DRAGON just falls.</span></button>
+        </div>
+        <div class="sends">sends: <code id="fCmd">f guide</code></div>
+        <div class="res" id="fRes"></div>
+        <div class="foot"><button data-back>Back</button><button class="primary" data-next>Next</button></div>
+      </div>
+    </section>
+
+    <!-- 6 chute -->
+    <section data-step="chute" hidden>
+      <div class="card">
+        <h2>Parachute</h2>
+        <h3>Parachute opens at</h3>
+        <div class="big" id="chNow">100<small>m above ground</small></div>
+        <p class="help">The default is 100 m. Change it only if you have a reason: 60 to 300 m, and at least 100 m below the ceiling.</p>
+        <div class="row"><label class="f">new height, m<input id="chIn" class="n" inputmode="numeric"></label><button id="chSet">Set</button></div>
+        <div class="sends">sends: <code id="chCmd">chute 100</code></div>
+        <div class="res" id="chRes"></div>
+        <div class="sect">
+          <h3>Parachute wind offset: <span id="drNow">-</span></h3>
+          <p class="help">Under the parachute, the wind carries DRAGON sideways. With the offset on, DRAGON aims upwind of the target by the wind it measured on the way up, times the time it will hang under the parachute, so the drift brings it onto the target. Off aims straight at the target. It only matters with Guide.</p>
+          <div class="row"><button class="dr" data-dr="off">Off</button><button class="dr" data-dr="on">On</button></div>
+          <div class="sends">sends: <code id="drCmd">drift off</code></div>
+          <div class="res" id="drRes"></div>
+        </div>
+        <div class="foot"><button data-back>Back</button><button class="primary" data-next>Next</button></div>
+      </div>
+    </section>
+
+    <!-- 7 review -->
+    <section data-step="review" hidden>
+      <div class="card">
+        <h2>Review</h2>
+        <p class="lead">Read back from DRAGON just now. Check every line.</p>
+        <table class="rev"><thead><tr><th></th><th>on the board</th><th id="revProfH">profile</th></tr></thead><tbody id="revRows"></tbody></table>
+        <svg class="map" id="map2" viewBox="0 0 800 500" aria-label="map of launch, target and geofence, north up"></svg>
+        <div class="row" style="margin-top:4px"><label class="meta" style="font-size:14px"><input type="checkbox" class="satbox" style="width:auto"> satellite background (if downloaded)</label></div>
+        <div class="sect">
+          <h3>Save as a profile</h3>
+          <p class="help">Writes these settings to profiles/&lt;name&gt;.txt for next time.</p>
+          <div class="row"><label class="f">name<input id="saveName" placeholder="site_a"></label><button id="saveBtn">Save profile</button></div>
+          <div class="res" id="saveRes"></div>
+        </div>
+        <div class="foot"><button data-back>Back</button><button class="primary" id="confirm">Confirm</button></div>
+        <div class="res" id="confRes"></div>
+      </div>
+    </section>
+
+    <!-- 8 launch check -->
+    <section data-step="check" hidden>
+      <div class="card">
+        <h2>Launch check</h2>
+        <div class="gobox" id="goBox"><div class="word" id="goWord">…</div><div id="goSub">Checking</div></div>
+        <ul class="reasons" id="goReasons"></ul>
+        <div class="row"><button class="primary" id="goRun">Check again</button></div>
+        <div id="goLive" class="sect" hidden>
+          <h3>After launch</h3>
+          <p class="help">Bluetooth turns off for good once DRAGON arms (20 m up). This page will then say "not connected". That is expected.</p>
+          <div class="kv"><span>board</span><span id="lvMode">-</span><span>above ground</span><span id="lvAgl">-</span><span>satellites</span><span id="lvSats">-</span></div>
+        </div>
+        <div class="foot"><button data-back>Back to review</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const STEPS = [["gps", "GPS and sensors"], ["ground", "Ground zero"], ["ceiling", "Flight ceiling"], ["site", "Launch site and target"],
+               ["fins", "Steering"], ["chute", "Parachute"], ["review", "Review"], ["check", "Launch check"]];
+const MODES = {0: "booting", 1: "standby", 2: "falling (guided)", 3: "parachute", 4: "landed", 5: "ARMED"};
+const FIN_NAME = {guide: "Guide", stabilize: "Stabilize", centered: "Static"};
+const RAM_KEYS = ["ground", "ceiling", "fins", "chute", "drift"];   // lost when the board power-cycles
+
+// ---- state ----
+let connected = false, status = null, lastMs = null, cur = 0, reached = 0;
+const board = {};      // last values read back from the board
+const want = {};       // what was set on these pages: re-sent after a power cycle, saved as a profile
+const done = {};       // steps' Set pressed and accepted
+let profile = null;    // {name, cmds: {...}}
+try { Object.assign(want, JSON.parse(sessionStorage.getItem("dragon.want") || "{}")); } catch (e) {}
+const keep = () => { try { sessionStorage.setItem("dragon.want", JSON.stringify(want)); } catch (e) {} };
+
+// ---- bridge ----
+async function post(path, body) {
+  try {
+    const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    return await r.json();
+  } catch (e) { return {error: "bridge not reachable"}; }
+}
+let busy = 0;
+async function ask(cmd) {   // read-only, quiet
+  const r = await post("/query", {cmd});
+  if (r.lines) r.lines.forEach(parse);
+  return r.lines || null;
+}
+async function run(cmd, resEl) {   // a setting. shows the board's answer under the button
+  if (resEl) { resEl.className = "res"; resEl.textContent = "sending…"; }
+  const r = await post("/run", {cmd});
+  if (r.lines) r.lines.forEach(parse);
+  const err = r.error ? r.error : (r.lines || []).find(l => l.startsWith("ERR"));
+  if (resEl) {
+    if (err) { resEl.className = "res err"; resEl.textContent = "✗ " + (r.error ? "Not sent: " + err : "The board refused: " + err.slice(4)); }
+    else { resEl.className = "res ok"; resEl.textContent = "✓ " + ((r.lines || []).filter(l => !/^\d/.test(l))[0] || "sent"); }
+  }
+  return !err && !r.error;
+}
+
+// ---- replies ----
+function parse(t) {
+  let m;
+  if ((m = t.match(/^gps (good|bad) fix (\d+) sats (\d+) vacc ([\d.]+) m/)))
+    board.gps = {good: m[1] === "good", fix: +m[2], sats: +m[3], vacc: +m[4]};
+  if ((m = t.match(/^cal sys (\d) gyro (\d) accel (\d) mag (\d).*saved offsets (loaded|not loaded)/)))
+    board.cal = {v: [+m[1], +m[2], +m[3], +m[4]], saved: m[5] === "loaded"};
+  if (t === "bno calibration saved" && board.cal) board.cal.saved = true;
+  if ((m = t.match(/^ground ref (none|([-\d.]+) m MSL), live (none|([-\d.]+) m MSL \((\d+) fixes\))/)))
+    board.ground = {ref: m[2] !== undefined ? +m[2] : null, live: m[4] !== undefined ? +m[4] : null, n: m[5] ? +m[5] : 0};
+  if ((m = t.match(/^target (\S+), (\S+) \((marked|hardcoded)\)/)))
+    board.target = m[3] === "marked" ? [+m[1], +m[2]] : null;
+  if ((m = t.match(/^corridor launch (none|(\S+), (\S+)) r (\d+) m, target r (\d+) m \((.*)\)/)))
+    board.cor = {launch: m[1] === "none" ? null : [+m[2], +m[3]], rl: +m[4], rt: +m[5], state: m[6]};
+  if ((m = t.match(/^fins (centered|stabilize|guide)(.*?)(?:, parachute wind offset (on|off))?$/))) {
+    board.fins = m[1]; board.finNote = m[2].trim();
+    if (m[3]) board.drift = m[3];
+  }
+  if ((m = t.match(/^parachute wind offset (on|off)/))) board.drift = m[1];
+  if ((m = t.match(/^ceiling (\d+) m AGL/))) board.ceiling = +m[1];
+  if ((m = t.match(/^chute (\d+) m AGL/))) board.chute = +m[1];
+  if ((m = t.match(/^imu zero (none|([\d.]+) deg)/))) board.zero = m[2] ? +m[2] : 0;
+  if ((m = t.match(/^(GO|NO-GO:)(.*)$/))) { board.go = {go: m[1] === "GO", why: m[2], det: []}; }
+  else if (board.go && t.startsWith("  ")) board.go.det.push(t.trim());
+}
+
+// ---- profile ----
+function parseProfile(cmds) {
+  const p = {};
+  for (const c of cmds) {
+    const w = c.split(/\s+/); let m;
+    if (w[0] === "t" && w.length === 3) p.target = [+w[1], +w[2]];
+    else if (w[0] === "c" && w[1] === "launch" && w.length === 4) p.launch = [+w[2], +w[3]];
+    else if (w[0] === "c" && w[1] === "radius" && w.length === 4) p.radius = [+w[2], +w[3]];
+    else if (w[0] === "ceiling" && w.length === 2) p.ceiling = +w[1];
+    else if (w[0] === "chute" && w.length === 2) p.chute = +w[1];
+    else if (w[0] === "f" && w.length === 2) p.fins = w[1];
+    else if (w[0] === "drift" && w.length === 2) p.drift = w[1];
+  }
+  return p;
+}
+async function loadProfiles() {
+  try {
+    const j = await (await fetch("/profiles")).json();
+    for (const n of j.profiles) { const o = document.createElement("option"); o.value = o.textContent = n; $("profsel").appendChild(o); }
+    const last = localStorage.getItem("dragon.profile");
+    if (last && j.profiles.includes(last)) { $("profsel").value = last; await pickProfile(last); }
+  } catch (e) {}
+}
+async function pickProfile(name) {
+  try { localStorage.setItem("dragon.profile", name); } catch (e) {}
+  if (!name) { profile = null; $("profnote").textContent = "No profile: every page starts from the defaults."; return; }
+  const j = await (await fetch("/profile?name=" + encodeURIComponent(name))).json();
+  if (j.error) { profile = null; $("profnote").textContent = j.error; return; }
+  profile = {name, cmds: parseProfile(j.commands)};
+  $("profnote").textContent = `Using profiles/${name}.txt. It fills in the pages; you still press Set on each.`;
+  $("saveName").value = name;
+  prefill();
+}
+$("profsel").addEventListener("change", e => pickProfile(e.target.value));
+
+// ---- helpers ----
+const f7 = v => Number(v).toFixed(7);
+const num = el => { const v = el.value.trim(); return v === "" ? NaN : Number(v); };
+function ne(lat0, lon0, lat, lon) {   // flat earth, m north / east of (lat0, lon0)
+  const R = 6371000, k = Math.PI / 180;
+  return [(lat - lat0) * k * R, (lon - lon0) * k * R * Math.cos(lat0 * k)];
+}
+const dist = (a, b) => Math.hypot(...ne(a[0], a[1], b[0], b[1]));
+const fmtM = m => m >= 1000 ? (m / 1000).toFixed(2) + " km" : Math.round(m) + " m";
+function inside(p, l, rl, rt) {   // same test as inCorridor() in guidance.cpp; p, l: [n, e] from the target
+  const d = Math.hypot(l[0], l[1]), dr = rl - rt;
+  let t;
+  if (d < 1) t = 0;
+  else if (Math.abs(dr) >= d) t = dr > 0 ? 1 : 0;
+  else {
+    const u = (p[0] * l[0] + p[1] * l[1]) / d, v = Math.abs(p[0] * l[1] - p[1] * l[0]) / d;
+    t = (u + v * dr / Math.sqrt(d * d - dr * dr)) / d;
+  }
+  t = Math.min(1, Math.max(0, t));
+  return Math.hypot(p[0] - t * l[0], p[1] - t * l[1]) <= rt + t * dr;
+}
+const here = () => status && status.lat !== null ? [status.lat, status.lon] : null;
+const ceilingNow = () => want.ceiling || board.ceiling || 500;
+const defaultRadii = c => [Math.min(5000, Math.max(50, Math.round(0.6 * c / 10) * 10)), Math.min(5000, Math.max(50, Math.round(c / 10) * 10))];
+
+// ---- map: to-scale diagram, satellite tiles underneath when webui/tiles has them ----
+let sat = false;
+try { sat = localStorage.getItem("dragon.sat") === "1"; } catch (e) {}
+document.querySelectorAll(".satbox").forEach(b => {
+  b.checked = sat;
+  b.addEventListener("change", () => { sat = b.checked; document.querySelectorAll(".satbox").forEach(x => x.checked = sat);
+    try { localStorage.setItem("dragon.sat", sat ? "1" : "0"); } catch (e) {} drawMaps(); });
+});
+function drawMap(svg, launch, target, rl, rt) {
+  const W = 800, H = 500, css = getComputedStyle(document.documentElement), c = v => css.getPropertyValue(v).trim();
+  const you = here();
+  const pts = [];
+  if (target) pts.push([target, rt || 0]);
+  if (launch) pts.push([launch, rl || 0]);
+  if (you) pts.push([you, 30]);
+  if (!pts.length) {
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${c("--dim")}" font-size="22">Nothing to show yet: set a launch position or a target</text>`;
+    return;
+  }
+  const o = pts[0][0];   // origin for metres
+  const P = pts.map(([ll, r]) => [...ne(o[0], o[1], ll[0], ll[1]), r]);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [n, e, r] of P) { x0 = Math.min(x0, e - r); x1 = Math.max(x1, e + r); y0 = Math.min(y0, n - r); y1 = Math.max(y1, n + r); }
+  const pad = 30, spanE = Math.max(x1 - x0, 200), spanN = Math.max(y1 - y0, 200);
+  const s = Math.min((W - 2 * pad) / spanE, (H - 2 * pad) / spanN);   // px per m
+  const ce = (x0 + x1) / 2, cn = (y0 + y1) / 2;
+  const X = e => W / 2 + (e - ce) * s, Y = n => H / 2 - (n - cn) * s;
+  let g = "";
+  // tiles: web mercator. zoom so a tile pixel is close to a screen pixel
+  const cLat = o[0] + cn / 111195, cLon = o[1] + ce / (111195 * Math.cos(o[0] * Math.PI / 180));
+  if (sat) {
+    const mpp0 = 156543.03 * Math.cos(cLat * Math.PI / 180);   // m per tile px at zoom 0
+    const z = Math.max(13, Math.min(16, Math.round(Math.log2(mpp0 * s))));   // fetch_tiles.py ZMIN..ZMAX
+    const k = s * mpp0 / Math.pow(2, z);   // screen px per tile px
+    const wx = (cLon + 180) / 360 * 256 * Math.pow(2, z);
+    const lr = cLat * Math.PI / 180;
+    const wy = (1 - Math.log(Math.tan(lr) + 1 / Math.cos(lr)) / Math.PI) / 2 * 256 * Math.pow(2, z);
+    const tx0 = Math.floor((wx - W / 2 / k) / 256), tx1 = Math.floor((wx + W / 2 / k) / 256);
+    const ty0 = Math.floor((wy - H / 2 / k) / 256), ty1 = Math.floor((wy + H / 2 / k) / 256);
+    if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= 64)
+      for (let tx = tx0; tx <= tx1; tx++) for (let ty = ty0; ty <= ty1; ty++)
+        g += `<image href="/tiles/${z}/${tx}/${ty}.jpg" x="${W / 2 + (tx * 256 - wx) * k}" y="${H / 2 + (ty * 256 - wy) * k}" width="${256 * k + 0.5}" height="${256 * k + 0.5}" preserveAspectRatio="none"/>`;
+  }
+  // grid at the scale-bar spacing
+  const raw = (W / 5) / s, p10 = Math.pow(10, Math.floor(Math.log10(raw)));
+  const bar = [1, 2, 5, 10].map(q => q * p10).filter(v => v <= raw).pop() || p10;
+  if (!sat) {
+    for (let e = Math.ceil((ce - W / 2 / s) / bar) * bar; e < ce + W / 2 / s; e += bar)
+      g += `<line x1="${X(e)}" y1="0" x2="${X(e)}" y2="${H}" stroke="${c("--line")}" stroke-width="1"/>`;
+    for (let n = Math.ceil((cn - H / 2 / s) / bar) * bar; n < cn + H / 2 / s; n += bar)
+      g += `<line x1="0" y1="${Y(n)}" x2="${W}" y2="${Y(n)}" stroke="${c("--line")}" stroke-width="1"/>`;
+  }
+  // geofence
+  if (launch && target && rl && rt) {
+    const T = ne(o[0], o[1], target[0], target[1]), L = ne(o[0], o[1], launch[0], launch[1]);
+    let shape = `<circle cx="${X(T[1])}" cy="${Y(T[0])}" r="${rt * s}"/><circle cx="${X(L[1])}" cy="${Y(L[0])}" r="${rl * s}"/>`;
+    const D = [L[0] - T[0], L[1] - T[1]], d = Math.hypot(...D), dr = rt - rl;
+    if (d > Math.abs(dr)) {
+      const u = [D[0] / d, D[1] / d], w = [-u[1], u[0]], nx = dr / d, ny = Math.sqrt(1 - nx * nx), q = [];
+      for (const sg of [1, -1]) {
+        const n = [nx * u[0] + sg * ny * w[0], nx * u[1] + sg * ny * w[1]];
+        q.push([T[0] + rt * n[0], T[1] + rt * n[1]], [L[0] + rl * n[0], L[1] + rl * n[1]]);
+      }
+      shape += `<polygon points="${[q[0], q[1], q[3], q[2]].map(([n, e]) => `${X(e)},${Y(n)}`).join(" ")}"/>`;
+    }
+    const isIn = you ? inside(ne(target[0], target[1], you[0], you[1]), ne(target[0], target[1], launch[0], launch[1]), rl, rt) : true;
+    const col = isIn ? c("--go") : c("--nogo");
+    // one flat fill for the union, and its outline only: strokes masked off inside the union
+    const mid = "m_" + svg.id;
+    g += `<defs><mask id="${mid}"><rect width="${W}" height="${H}" fill="#fff"/><g fill="#000">${shape}</g></mask></defs>` +
+         `<g opacity="${sat ? 0.3 : 0.22}" fill="${col}">${shape}</g>` +
+         `<g mask="url(#${mid})" fill="none" stroke="${col}" stroke-width="5">${shape}</g>`;
+  }
+  const halo = sat ? `stroke="#000" stroke-width="4" paint-order="stroke"` : `stroke="${c("--panel")}" stroke-width="4" paint-order="stroke"`;
+  const mark = (ll, col, label, dy) => {
+    const [n, e] = ne(o[0], o[1], ll[0], ll[1]);
+    return `<circle cx="${X(e)}" cy="${Y(n)}" r="8" fill="${col}" stroke="#fff" stroke-width="2"/>` +
+           `<text x="${X(e)}" y="${Y(n) + dy}" text-anchor="middle" font-size="20" font-weight="600" fill="${sat ? "#fff" : c("--ink")}" ${halo}>${label}</text>`;
+  };
+  if (launch) g += mark(launch, c("--warn"), "launch", -16);
+  if (target) g += mark(target, c("--accent"), "target", -16);
+  if (you) g += mark(you, sat ? "#fff" : c("--ink"), "DRAGON", 30);
+  const ink = sat ? "#fff" : c("--dim");
+  g += `<text x="${W - 16}" y="34" text-anchor="end" font-size="22" font-weight="700" fill="${ink}" ${halo}>N ↑</text>`;
+  g += `<line x1="20" y1="${H - 20}" x2="${20 + bar * s}" y2="${H - 20}" stroke="${ink}" stroke-width="4"/>` +
+       `<text x="20" y="${H - 30}" font-size="18" fill="${ink}" ${halo}>${fmtM(bar)}${sat ? "" : " grid"}</text>`;
+  svg.innerHTML = g;
+  svg.querySelectorAll("image").forEach(im => im.addEventListener("error", () => im.remove()));
+}
+function drawMaps() {
+  const step = STEPS[cur][0];
+  if (step === "site") {
+    const L = [num($("lLat")), num($("lLon"))], T = [num($("tLat")), num($("tLon"))];
+    drawMap($("map1"), L.every(Number.isFinite) ? L : null, T.every(Number.isFinite) ? T : null, num($("rL")), num($("rT")));
+  }
+  if (step === "review" && board.cor) drawMap($("map2"), board.cor.launch, board.target, board.cor.rl, board.cor.rt);
+}
+
+// ---- navigation ----
+function renderNav() {
+  $("steps").innerHTML = "";
+  STEPS.forEach(([k, name], i) => {
+    const li = document.createElement("li");
+    const ok = i <= reached && i !== cur && stepDone(k);
+    if (ok) li.className = "done";
+    li.innerHTML = `<button ${i === cur ? 'class="cur"' : ""} ${i > reached ? "disabled" : ""}><i>${ok ? "✓" : i + 1}</i>${name}</button>`;
+    li.querySelector("button").addEventListener("click", () => go(i));
+    $("steps").appendChild(li);
+  });
+}
+function stepDone(k) {
+  if (k === "gps") return board.gps && board.gps.good && ((board.cal && board.cal.saved) || done.calSkip);
+  if (k === "ground") return !!done.ground;
+  if (k === "ceiling") return !!done.ceiling;
+  if (k === "site") return done.launch && done.target && done.radius;
+  if (k === "fins") return !!done.fins;
+  if (k === "chute") return true;
+  if (k === "review") return !!done.review;
+  return false;
+}
+function go(i) {
+  cur = i; reached = Math.max(reached, i);
+  document.querySelectorAll("section[data-step]").forEach(s => s.hidden = s.dataset.step !== STEPS[i][0]);
+  renderNav(); enter(STEPS[i][0]); refresh(); window.scrollTo(0, 0);
+}
+document.querySelectorAll("[data-next]").forEach(b => b.addEventListener("click", () => go(cur + 1)));
+document.querySelectorAll("[data-back]").forEach(b => b.addEventListener("click", () => go(cur - 1)));
+
+// what each page asks the board for, on entry and then every few seconds
+const POLL = {gps: ["g", "m"], ground: ["ground"], ceiling: [], site: [], fins: [], chute: [], review: [], check: []};
+const ENTRY = {gps: ["g", "m"], ground: ["ground"], ceiling: ["ceiling"], site: ["t", "c"], fins: ["f"], chute: ["chute", "f"],
+               review: ["ground", "ceiling", "chute", "t", "c", "f", "m", "g", "zero"], check: []};
+async function enter(k) {
+  for (const c of ENTRY[k]) await ask(c);
+  if (k === "site") prefillSite();
+  if (k === "ceiling") $("ceilIn").value = want.ceiling || (profile && profile.cmds.ceiling) || board.ceiling || 500;
+  if (k === "chute") { const pc = want.chute || (profile && profile.cmds.chute); $("chIn").value = pc && pc !== board.chute ? pc : ""; }
+  if (k === "check") runCheck();
+  refresh();
+}
+let polling = false;
+setInterval(async () => {
+  if (!connected || polling) return;
+  polling = true;
+  try { for (const c of POLL[STEPS[cur][0]]) await ask(c); } finally { polling = false; }
+  refresh();
+}, 2500);
+
+// ---- prefill ----
+let liveLaunch = true;
+function prefill() { if (STEPS[cur][0] === "site") prefillSite(); }
+function prefillSite() {
+  const p = profile ? profile.cmds : {};
+  const T = want.target || p.target || board.target;
+  if (T && !$("tLat").dataset.touched) { $("tLat").value = f7(T[0]); $("tLon").value = f7(T[1]); }
+  if (!$("rL").dataset.touched) {
+    const r = want.radius || p.radius || defaultRadii(ceilingNow());
+    $("rL").value = r[0]; $("rT").value = r[1];
+  }
+  const d = defaultRadii(ceilingNow());
+  $("rHelp").textContent = `Default for a ${ceilingNow()} m ceiling: ${d[0]} m around launch, ${d[1]} m around the target (0.6× and 1× the ceiling).` +
+    (p.radius ? ` Profile: ${p.radius[0]} and ${p.radius[1]}.` : "");
+  $("lHelp").textContent = "Filled in from DRAGON's GPS and kept up to date until you press Set. You can also type it." +
+    (p.launch ? ` The profile has ${f7(p.launch[0])}, ${f7(p.launch[1])}.` : "");
+}
+["tLat", "tLon", "rL", "rT"].forEach(id => $(id).addEventListener("input", () => { $(id).dataset.touched = "1"; refresh(); }));
+["lLat", "lLon"].forEach(id => $(id).addEventListener("input", () => { liveLaunch = false; refresh(); }));
+$("lLive").addEventListener("click", () => { liveLaunch = true; refresh(); });
+
+// ---- actions ----
+$("calSave").addEventListener("click", async () => { await run("m save", $("calRes")); await ask("m"); refresh(); });
+$("gpsSkip").addEventListener("click", () => {
+  done.calSkip = true;
+  alert("Without a saved calibration, Guide flies as Stabilize: no steering to the target.");
+  go(cur + 1);
+});
+$("gSet").addEventListener("click", async () => {
+  if (await run("ground set", $("gRes"))) { done.ground = true; want.ground = true; keep(); }
+  refresh();
+});
+$("ceilSet").addEventListener("click", async () => {
+  const v = Math.round(num($("ceilIn")));
+  if (await run("ceiling " + v, $("ceilRes"))) { done.ceiling = true; want.ceiling = v; keep(); }
+  refresh();
+});
+$("lSet").addEventListener("click", async () => {
+  const la = num($("lLat")), lo = num($("lLon"));
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) { $("lRes").className = "res err"; $("lRes").textContent = "✗ No position yet: wait for GPS or type it."; return; }
+  if (await run(`c launch ${f7(la)} ${f7(lo)}`, $("lRes"))) { done.launch = true; want.launch = [la, lo]; liveLaunch = false; keep(); }
+  refresh();
+});
+$("tSet").addEventListener("click", async () => {
+  const la = num($("tLat")), lo = num($("tLon"));
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) { $("tRes").className = "res err"; $("tRes").textContent = "✗ Type both latitude and longitude."; return; }
+  if (await run(`t ${f7(la)} ${f7(lo)}`, $("tRes"))) { done.target = true; want.target = [la, lo]; keep(); }
+  await ask("c"); refresh();
+});
+$("rSet").addEventListener("click", async () => {
+  const a = Math.round(num($("rL"))), b = Math.round(num($("rT")));
+  if (await run(`c radius ${a} ${b}`, $("rRes"))) { done.radius = true; want.radius = [a, b]; keep(); }
+  refresh();
+});
+document.querySelectorAll("[data-fin]").forEach(b => b.addEventListener("click", async () => {
+  const f = b.dataset.fin;
+  if (await run("f " + f, $("fRes"))) { done.fins = true; want.fins = f; keep(); }
+  await ask("f");
+  if (board.finNote) { $("fRes").className = "res err"; $("fRes").textContent = "⚠ " + FIN_NAME[f] + " set, but " + board.finNote.replace(/[()]/g, ""); }
+  refresh();
+}));
+$("chSet").addEventListener("click", async () => {
+  const v = Math.round(num($("chIn")));
+  if (await run("chute " + v, $("chRes"))) { want.chute = v; keep(); }
+  refresh();
+});
+document.querySelectorAll("[data-dr]").forEach(b => b.addEventListener("click", async () => {
+  if (await run("drift " + b.dataset.dr, $("drRes"))) { want.drift = b.dataset.dr; keep(); }
+  refresh();
+}));
+$("saveBtn").addEventListener("click", async () => {
+  const name = $("saveName").value.trim();
+  const r = await post("/profile/save", {name, text: profileText(name)});
+  $("saveRes").className = "res " + (r.saved ? "ok" : "err");
+  $("saveRes").textContent = r.saved ? `✓ Saved ${r.saved}` : "✗ " + r.error;
+  if (r.saved && ![...$("profsel").options].some(o => o.value === name)) {
+    const o = document.createElement("option"); o.value = o.textContent = name; $("profsel").appendChild(o);
+  }
+});
+function profileText(name) {
+  const b = board, L = [];
+  L.push(`# DRAGON launch profile "${name}", saved from the web UI ${new Date().toISOString().slice(0, 16).replace("T", " ")}`);
+  L.push("# one board command per line. send: /usr/bin/python3 bt_term.py --file profiles/" + name + ".txt", "");
+  if (b.target) L.push("# landing target", `t ${f7(b.target[0])} ${f7(b.target[1])}`, "");
+  if (b.cor && b.cor.launch) L.push("# launch point (replace on the day: live GPS)", `c launch ${f7(b.cor.launch[0])} ${f7(b.cor.launch[1])}`, "");
+  if (b.cor) L.push("# geofence radius around launch, around target, m", `c radius ${b.cor.rl} ${b.cor.rt}`, "");
+  if (b.ceiling) L.push("# tether cut, m above ground", `ceiling ${b.ceiling}`, "");
+  if (b.chute) L.push("# chute deploy height, m above ground", `chute ${b.chute}`, "");
+  if (b.fins) L.push("# fins: guide | stabilize | centered (static)", `f ${b.fins}`, "");
+  if (b.drift) L.push("# parachute wind offset", `drift ${b.drift}`, "");
+  return L.join("\n");
+}
+
+// ---- review ----
+// expected value: what was set on these pages, else the profile's. the profile column is for reference;
+// a value changed today is fine, a value the board lost (power cycle) or never got is not
+function checks() {   // [label, board value, profile note, ok, step]
+  const b = board, p = profile ? profile.cmds : {}, rows = [];
+  const ex = k => want[k] !== undefined ? want[k] : p[k];
+  const ll = v => v ? `${v[0].toFixed(6)}, ${v[1].toFixed(6)}` : "not set";
+  const same = (x, y) => y === undefined || String(x) === String(y);
+  const near = (x, y) => !y || (x && dist(x, y) < 1);
+  const pn = (k, txt) => p[k] === undefined ? "" : txt + (want[k] !== undefined && String(want[k]) !== String(p[k]) ? " (changed today)" : "");
+  rows.push(["GPS", b.gps ? (b.gps.good ? `good, ${b.gps.sats} satellites` : `not good (${b.gps.sats} satellites)`) : "-", "", !!(b.gps && b.gps.good), 0]);
+  rows.push(["IMU calibration", b.cal ? (b.cal.saved ? "loaded" : "not saved") : "-", "", !!(b.cal && b.cal.saved), 0]);
+  rows.push(["Ground zero", b.ground && b.ground.ref !== null ? `${b.ground.ref.toFixed(1)} m above sea level` : "not set", "", !!(b.ground && b.ground.ref !== null), 1]);
+  rows.push(["Flight ceiling", b.ceiling ? `${b.ceiling} m above ground` : "-", pn("ceiling", `${p.ceiling} m`), !!b.ceiling && same(b.ceiling, ex("ceiling")), 2]);
+  rows.push(["Launch position", ll(b.cor && b.cor.launch), p.launch ? ll(p.launch) + (b.cor && b.cor.launch && dist(b.cor.launch, p.launch) >= 1 ? ` (${fmtM(dist(b.cor.launch, p.launch))} from today's)` : "") : "",
+             !!(b.cor && b.cor.launch) && near(b.cor.launch, want.launch), 3]);
+  rows.push(["Landing target", ll(b.target) + (b.target && b.cor && b.cor.launch ? `, ${fmtM(dist(b.target, b.cor.launch))} from launch` : ""),
+             pn("target", p.target ? ll(p.target) : ""), !!b.target && near(b.target, ex("target")), 3]);
+  const er = ex("radius");
+  rows.push(["Geofence", b.cor ? `${b.cor.rl} m around launch, ${b.cor.rt} m around target (${b.cor.state})` : "-",
+             pn("radius", p.radius ? `${p.radius[0]} m, ${p.radius[1]} m` : ""), !!(b.cor && b.cor.state === "on") && (!er || (b.cor.rl === er[0] && b.cor.rt === er[1])), 3]);
+  const you = here();
+  if (b.cor && b.cor.launch && b.target && you) {
+    const isIn = inside(ne(b.target[0], b.target[1], you[0], you[1]), ne(b.target[0], b.target[1], b.cor.launch[0], b.cor.launch[1]), b.cor.rl, b.cor.rt);
+    rows.push(["DRAGON is", isIn ? "inside the geofence" : "OUTSIDE the geofence", "", isIn, 3]);
+  }
+  rows.push(["Steering", b.fins ? FIN_NAME[b.fins] + (b.finNote ? " " + b.finNote : "") : "-", pn("fins", FIN_NAME[p.fins]), !!b.fins && !b.finNote && same(b.fins, ex("fins")), 4]);
+  rows.push(["Parachute opens at", b.chute ? `${b.chute} m above ground` : "-", pn("chute", `${p.chute} m`), !!b.chute && same(b.chute, ex("chute")), 5]);
+  rows.push(["Wind offset", b.drift || "-", pn("drift", p.drift), !!b.drift && same(b.drift, ex("drift")), 5]);
+  if (b.zero !== undefined) rows.push(["IMU mount trim", b.zero ? `${b.zero.toFixed(1)}°` : "none", "", true, null]);
+  return rows;
+}
+function renderReview() {
+  const rows = checks();
+  $("revProfH").textContent = profile ? `profile ${profile.name}` : "";
+  $("revRows").innerHTML = "";
+  for (const [label, val, pv, ok, step] of rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${label}</td><td class="${ok ? "" : "bad"}">${ok ? "" : "✗ "}${val}</td><td class="meta">${pv}</td>`;
+    if (!ok && step !== null) {
+      const b = document.createElement("button"); b.className = "link"; b.textContent = "fix"; b.style.marginLeft = "10px";
+      b.addEventListener("click", () => go(step)); tr.children[1].appendChild(b);
+    }
+    $("revRows").appendChild(tr);
+  }
+  const bad = rows.filter(r => !r[3]).length;
+  $("confirm").disabled = !connected || bad > 0;
+  $("confRes").className = "res " + (bad ? "err" : "");
+  $("confRes").textContent = bad ? `${bad} line${bad > 1 ? "s" : ""} to fix before you can confirm.` : "";
+}
+$("confirm").addEventListener("click", () => { done.review = true; go(7); });
+
+// ---- launch check ----
+const REASONS = [
+  [/not in standby/, "DRAGON is not in standby (it has armed, landed, or is still booting).", null],
+  [/imu invalid/, "The IMU is not giving good data. Power-cycle DRAGON, then start again from step 1.", 0],
+  [/gps not good/, "The GPS fix is not good enough yet. Wait with a clear view of the sky.", 0],
+  [/no ground reference/, "Ground zero is not set.", 1],
+  [/log not open/, "The flight log can't be written. Use Advanced mode: list or erase the logs.", null],
+  [/outside corridor/, "DRAGON is outside the geofence. Check the launch position and radii.", 3],
+  [/mag cal not loaded/, "IMU calibration is not saved (Guide needs it).", 0],
+  [/target not marked/, "No landing target (Guide needs one).", 3],
+  [/target .* from here/, "The landing target is very far away. Is it from another site?", 3],
+];
+async function runCheck() {
+  $("goWord").textContent = "…"; $("goSub").textContent = "Checking"; $("goBox").className = "gobox"; $("goReasons").innerHTML = "";
+  board.go = null;
+  for (const c of ["go", "ceiling", "chute", "f", "t", "c", "ground"]) await ask(c);
+  const reasons = [];
+  if (!board.go) reasons.push(["No answer from DRAGON. Is it connected?", null]);
+  else if (!board.go.go) {
+    for (const part of board.go.why.split(",").map(s => s.trim()).filter(Boolean)) {
+      const hit = REASONS.find(([re]) => re.test(part));
+      reasons.push(hit ? [hit[1], hit[2]] : [part, null]);
+    }
+  }
+  // the board can't know the plan: compare with what was set here (lost on a power cycle)
+  const p = Object.assign({}, profile ? profile.cmds : {}, want);
+  if (p.ceiling && board.ceiling !== p.ceiling) reasons.push([`Ceiling is ${board.ceiling} m, should be ${p.ceiling} m (power cycle?).`, 2]);
+  if (p.chute && board.chute !== p.chute) reasons.push([`Parachute height is ${board.chute} m, should be ${p.chute} m.`, 5]);
+  if (p.fins && board.fins !== p.fins) reasons.push([`Steering is ${FIN_NAME[board.fins] || "?"}, should be ${FIN_NAME[p.fins]}.`, 4]);
+  if (p.drift && board.drift !== p.drift) reasons.push([`Wind offset is ${board.drift}, should be ${p.drift}.`, 5]);
+  if (board.finNote && board.fins === "guide") reasons.push(["Guide would fly as Stabilize: " + board.finNote.replace(/[()]/g, ""), 0]);
+  const ok = board.go && board.go.go && !reasons.length;
+  $("goBox").className = "gobox " + (ok ? "go" : "nogo");
+  $("goWord").textContent = ok ? "GO" : "NO-GO";
+  $("goSub").textContent = ok ? "Read it aloud. You may launch." : "Hold the launch. Fix each line below, then check again.";
+  for (const [text, step] of reasons) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>${text}</span>`;
+    if (step !== null) { const b = document.createElement("button"); b.textContent = "Fix"; b.addEventListener("click", () => go(step)); li.appendChild(b); }
+    $("goReasons").appendChild(li);
+  }
+  $("goLive").hidden = !ok;
+}
+$("goRun").addEventListener("click", runCheck);
+
+// ---- power cycle: RAM settings are gone ----
+$("reapply").addEventListener("click", async () => {
+  const cmds = [];
+  if (want.ceiling) cmds.push("ceiling " + want.ceiling);
+  if (want.chute) cmds.push("chute " + want.chute);
+  if (want.fins) cmds.push("f " + want.fins);
+  if (want.drift) cmds.push("drift " + want.drift);
+  for (const c of cmds) await run(c, null);
+  $("banner").classList.remove("show");
+  done.ground = false;
+  go(1);   // ground zero has to be set again
+});
+function onReboot() {
+  RAM_KEYS.forEach(k => { done[k] = false; });
+  $("bannerT").textContent = "DRAGON restarted";
+  $("bannerS").textContent = "Ceiling, parachute height, steering and wind offset went back to their defaults, and ground zero needs setting again. Send the settings again, then redo Ground zero.";
+  $("banner").classList.add("show");
+}
+
+// ---- live view ----
+function refresh() {
+  const k = STEPS[cur][0], s = status, b = board;
+  // gps page
+  const gs = $("gpsState");
+  if (!connected) { gs.className = "state wait"; gs.innerHTML = "<b>Not connected</b><span>Start the bridge and power DRAGON.</span>"; }
+  else if (!b.gps) { gs.className = "state wait"; gs.innerHTML = "<b>Asking DRAGON…</b><span></span>"; }
+  else if (b.gps.good) { gs.className = "state ok"; gs.innerHTML = `<b>✓ GPS good</b><span>${b.gps.sats} satellites, height accurate to ${b.gps.vacc.toFixed(1)} m.</span>`; }
+  else if (b.gps.fix >= 3) { gs.className = "state wait"; gs.innerHTML = `<b>Fix, not good enough yet</b><span>${b.gps.sats} satellites (needs 6), height accurate to ${b.gps.vacc.toFixed(1)} m (needs 5). Keep waiting.</span>`; }
+  else { gs.className = "state wait"; gs.innerHTML = `<b>Searching for satellites…</b><span>${b.gps.sats} so far. The first fix can take a few minutes outdoors.</span>`; }
+  const cs = $("calState");
+  if (b.cal && b.cal.saved) { cs.className = "state ok"; cs.innerHTML = "<b>✓ Calibration loaded</b><span>Saved earlier and loaded at power-on. Nothing to do.</span>"; $("calHow").hidden = true; }
+  else if (b.cal && b.cal.v.every(v => v === 3)) { cs.className = "state wait"; cs.innerHTML = "<b>Ready to save</b><span>All four are full. Press Save calibration.</span>"; $("calHow").hidden = false; }
+  else if (b.cal) { cs.className = "state wait"; cs.innerHTML = "<b>Not calibrated</b><span>Follow the steps below until all four bars are full.</span>"; $("calHow").hidden = false; }
+  if (b.cal) {
+    $("meters").innerHTML = ["system", "gyro", "accel", "mag"].map((n, i) =>
+      `<div class="meter"><span>${n} ${b.cal.v[i]}/3</span><div class="bars">${[1, 2, 3].map(j => `<div class="${b.cal.v[i] >= j ? "on" : ""}"></div>`).join("")}</div></div>`).join("");
+    $("calSave").disabled = !connected || !b.cal.v.every(v => v === 3);
+    $("calSave").classList.toggle("primary", !$("calSave").disabled);
+  }
+  // ground page
+  if (b.ground) {
+    $("gLive").innerHTML = (b.ground.live !== null ? b.ground.live.toFixed(1) : "-") + "<small>m above sea level</small>";
+    $("gLiveSub").textContent = b.ground.live !== null ? `Average of the last ${b.ground.n} GPS fixes while still. Keeps updating.` +
+      (b.ground.ref !== null ? ` DRAGON's ground zero now: ${b.ground.ref.toFixed(1)} m.` : "")
+      : "Waiting for a good GPS fix with DRAGON sitting still.";
+  }
+  // ceiling
+  $("ceilCmd").textContent = "ceiling " + (Math.round(num($("ceilIn"))) || "…");
+  // site: live launch position
+  if (liveLaunch && s && s.lat !== null) { $("lLat").value = f7(s.lat); $("lLon").value = f7(s.lon); }
+  $("lLat").classList.toggle("live", liveLaunch); $("lLon").classList.toggle("live", liveLaunch);
+  $("lLive").hidden = liveLaunch;
+  $("lCmd").textContent = `c launch ${$("lLat").value || "…"} ${$("lLon").value || "…"}`;
+  $("tCmd").textContent = `t ${$("tLat").value || "…"} ${$("tLon").value || "…"}`;
+  $("rCmd").textContent = `c radius ${$("rL").value || "…"} ${$("rT").value || "…"}`;
+  // fins
+  const fsel = want.fins || (profile && profile.cmds.fins) || null;
+  document.querySelectorAll("[data-fin]").forEach(x => x.classList.toggle("sel", done.fins && x.dataset.fin === b.fins));
+  $("fCmd").textContent = "f " + (done.fins ? b.fins : fsel || "guide");
+  // chute
+  if (b.chute) $("chNow").innerHTML = b.chute + "<small>m above ground</small>";
+  $("chCmd").textContent = "chute " + (Math.round(num($("chIn"))) || b.chute || 100);
+  $("drNow").textContent = b.drift === "on" ? "on" : b.drift === "off" ? "off" : "-";
+  document.querySelectorAll("[data-dr]").forEach(x => x.classList.toggle("sel", x.dataset.dr === b.drift));
+  const pd = profile && profile.cmds.drift;
+  $("drCmd").textContent = "drift " + (pd && pd !== b.drift ? pd + " (the profile's)" : b.drift || "off");
+  // next buttons
+  document.querySelectorAll("section[data-step]").forEach(sec => {
+    const nb = sec.querySelector("[data-next]");
+    if (nb) nb.disabled = !connected || !stepDone(sec.dataset.step);
+  });
+  if (k === "review") renderReview();
+  if (k === "check" && s) {
+    $("lvMode").textContent = MODES[s.mode] || s.mode;
+    $("lvAgl").textContent = s.agl === null ? "-" : s.agl.toFixed(1) + " m";
+    $("lvSats").textContent = s.sats ?? "-";
+  }
+  drawMaps();
+  renderNav();
+}
+
+function setConn(on) {
+  connected = on;
+  $("dot").classList.toggle("on", on);
+  $("conn").textContent = on ? "connected" : "not connected";
+  if (!on && status && status.mode === 5) $("conn").textContent = "not connected (armed: expected)";
+  if (on) enter(STEPS[cur][0]);
+  refresh();
+}
+
+go(0);
+setConn(false);
+loadProfiles();
+const es = new EventSource("/events");
+es.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.connected !== connected) setConn(m.connected);
+  m.lines.forEach(parse);
+  if (m.status) {
+    if (lastMs !== null && m.status.ms + 2000 < lastMs) onReboot();
+    lastMs = m.status.ms;
+    status = m.status;
+    $("bmode").textContent = MODES[status.mode] || status.mode;
+  }
+  if (m.status || m.lines.length) refreshSoon();
+};
+es.onerror = () => { setConn(false); $("conn").textContent = "bridge stopped"; };
+let rq = null;
+function refreshSoon() { if (!rq) rq = setTimeout(() => { rq = null; refresh(); }, 250); }
+try { localStorage.setItem("dragon.ui", "simple"); } catch (e) {}
+</script>
+</body>
+</html>

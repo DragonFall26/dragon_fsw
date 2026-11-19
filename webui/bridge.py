@@ -1,13 +1,19 @@
 # laptop web ui for DRAGON: browser <-> this bridge <-> bluetooth serial <-> esp32.
 # linux, stdlib only, no sudo.
-#   python3 webui/bridge.py [MAC]      then open http://localhost:8765
+#   /usr/bin/python3 webui/bridge.py [MAC]      then open http://localhost:8765
+#   (system python: conda/miniforge python has no bluetooth sockets)
 # holds the one bluetooth connection, so bt_term.py / bt_live.py can't run at the same time.
 import http.server, json, math, pathlib, re, socket, socketserver, sys, threading, time, urllib.parse
 
 MAC = sys.argv[1] if len(sys.argv) > 1 else "20:50:0D:1B:74:4A"
 PORT = 8765
 DUMP_TRIES = 3      # a dump whose size is wrong is retried this many times in all
-PAGE = pathlib.Path(__file__).with_name("index.html")
+HERE = pathlib.Path(__file__).parent
+PAGES = {"/": "simple.html", "/simple": "simple.html", "/advanced": "advanced.html"}
+TILES = HERE / "tiles"                 # satellite tiles, {z}/{x}/{y}.jpg, from fetch_tiles.py
+PROFILES = HERE.parent / "profiles"    # launch profiles: board commands, one per line
+# read-only commands the pages may ask in the background, without filling the console
+QUERIES = {"g", "m", "ground", "t", "c", "f", "ceiling", "chute", "zero", "go"}
 
 cond = threading.Condition()
 state = {"connected": False, "status": None, "rate": 0.0, "dl": None}   # dl: download progress
@@ -69,7 +75,7 @@ def bt_loop():
             state["connected"] = True
             add_line(f"[bridge] connected to {MAC}")
             cond.notify_all()
-        s.send(b"f\nt\nc\nceiling\n")   # learn fin mode, target, corridor, ceiling
+        s.send(b"f\nt\nc\nceiling\nchute\nzero\n")   # the advanced page learns its panels from these replies
         buf = b""
         try:
             while True:
@@ -105,12 +111,12 @@ def bt_loop():
         s.close()
         time.sleep(5)
 
-def send(cmd):
+def send(cmd, echo=True):
     with cond:
         if not sock: return False
         try:
             sock.send((cmd + "\n").encode())
-            add_line(f"> {cmd}")
+            if echo: add_line(f"> {cmd}")
             cond.notify_all()
             return True
         except OSError:
@@ -133,6 +139,34 @@ def collect(cmd, end, timeout):
                 capture = None
                 state["dl"] = None
                 cond.notify_all()
+
+def query(cmd, wait):
+    """send cmd and return every reply line that arrives within wait seconds, or None"""
+    global capture
+    with cap_lock:
+        cap = {"lines": [], "end": re.compile(r"(?!)"), "done": threading.Event()}
+        with cond:
+            if not sock: return None
+            capture = cap
+        try:
+            if not send(cmd, echo=False): return None
+            time.sleep(wait)
+            return list(cap["lines"])
+        finally:
+            with cond:
+                capture = None
+                cond.notify_all()
+
+def profile_lines(text):
+    """board commands from a profile: # starts a comment, blank lines skipped"""
+    out = []
+    for l in text.splitlines():
+        l = l.split("#", 1)[0].strip()
+        if l: out.append(l)
+    return out
+
+def profile_name(name):
+    return re.fullmatch(r"[A-Za-z0-9_-]{1,40}", name or "") is not None
 
 def list_logs():
     r = collect("l", r"^(used \d+ of \d+ bytes|ERR)", 8)
@@ -164,13 +198,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
     def do_GET(self):
-        if self.path == "/":
-            body = PAGE.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        path = urllib.parse.urlparse(self.path).path
+        if path in PAGES:
+            self.file((HERE / PAGES[path]).read_bytes(), "text/html; charset=utf-8")
+        elif path.startswith("/tiles/"):
+            m = re.fullmatch(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.jpg", path)
+            f = TILES / m.group(1) / m.group(2) / (m.group(3) + ".jpg") if m else None
+            if not f or not f.is_file(): return self.send_error(404)
+            self.file(f.read_bytes(), "image/jpeg", cache=True)
+        elif path == "/profiles":
+            names = sorted(p.stem for p in PROFILES.glob("*.txt")) if PROFILES.is_dir() else []
+            self.reply(200, {"profiles": names})
+        elif path == "/profile":
+            name = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name", [""])[0]
+            f = PROFILES / (name + ".txt")
+            if not profile_name(name) or not f.is_file(): return self.reply(404, {"error": "no such profile"})
+            text = f.read_text()
+            self.reply(200, {"name": name, "text": text, "commands": profile_lines(text)})
         elif self.path == "/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -222,6 +266,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def file(self, body, ctype, cache=False):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if cache: self.send_header("Cache-Control", "max-age=86400")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length", 0))
+        try: return json.loads(self.rfile.read(n))
+        except ValueError: return None
+
     def reply(self, code, obj):
         b = json.dumps(obj, allow_nan=False).encode()
         self.send_response(code)
@@ -231,18 +288,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_POST(self):
-        if self.path != "/cmd": return self.send_error(404)
-        n = int(self.headers.get("Content-Length", 0))
-        try:
-            cmd = json.loads(self.rfile.read(n))["cmd"].strip()
-        except (ValueError, KeyError):
-            return self.send_error(400)
-        ok = 0 < len(cmd) < 31 and all(32 <= ord(c) < 127 for c in cmd)   # board takes < 32 chars
-        sent = ok and send(cmd)
-        self.send_response(200 if sent else 409)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps({"sent": bool(sent)}).encode())
+        b = self.body()
+        if not isinstance(b, dict): return self.send_error(400)
+        if self.path == "/cmd":
+            cmd = str(b.get("cmd", "")).strip()
+            sent = cmd_ok(cmd) and send(cmd)
+            return self.reply(200 if sent else 409, {"sent": bool(sent)})
+        if self.path == "/query":   # background read: reply lines, not echoed to the console
+            cmd = str(b.get("cmd", "")).strip()
+            if cmd not in QUERIES: return self.reply(400, {"error": "not a read-only command"})
+            r = query(cmd, 1.5 if cmd == "go" else 0.6)
+            if r is None: return self.reply(409, {"error": "not connected"})
+            return self.reply(200, {"lines": r})
+        if self.path == "/run":     # a setting: sent, echoed, replies returned too
+            cmd = str(b.get("cmd", "")).strip()
+            if not cmd_ok(cmd): return self.reply(400, {"error": "bad command"})
+            with cond:
+                add_line(f"> {cmd}")
+                cond.notify_all()
+            r = query(cmd, 0.8)
+            if r is None: return self.reply(409, {"error": "not connected"})
+            with cond:
+                for l in r: add_line(l)
+                cond.notify_all()
+            return self.reply(200, {"lines": r, "ok": not any(l.startswith("ERR") for l in r)})
+        if self.path == "/profile/save":
+            name, text = str(b.get("name", "")), str(b.get("text", ""))
+            if not profile_name(name): return self.reply(400, {"error": "name: letters, digits, - and _ only"})
+            PROFILES.mkdir(exist_ok=True)
+            (PROFILES / (name + ".txt")).write_text(text)
+            return self.reply(200, {"saved": f"profiles/{name}.txt"})
+        self.send_error(404)
+
+def cmd_ok(cmd):
+    return 0 < len(cmd) < 64 and all(32 <= ord(c) < 127 for c in cmd)   # board takes 63 chars
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True

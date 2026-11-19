@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DRAGON ground</title>
+<title>DRAGON advanced</title>
 <style>
 :root {
   --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1f21; --dim: #6b6f75; --line: #dcdcd8;
@@ -18,7 +18,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
 main { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 14px;
-       grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+       grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); align-items: start; }
 header { max-width: 1180px; margin: 0 auto; padding: 14px 16px 0; display: flex; gap: 18px;
          align-items: baseline; flex-wrap: wrap; }
 h1 { font-size: 18px; margin: 0; letter-spacing: .04em; }
@@ -100,6 +100,8 @@ a.btn:hover { border-color: var(--accent); }
   <span class="meta">mode <b id="mode">-</b></span>
   <span class="meta">board <span id="ms">-</span> s</span>
   <span class="meta">stream <span id="rate">-</span> Hz</span>
+  <span style="flex:1"></span>
+  <a class="meta" href="/" style="color:var(--accent)">Simple mode</a>
 </header>
 <main>
   <section class="wide">
@@ -136,13 +138,15 @@ a.btn:hover { border-color: var(--accent); }
       <span>above ground</span><span id="agl">-</span>
       <span>position</span><span id="pos">-</span>
     </div>
-    <div class="row"><button data-cmd="g">GPS / arm status</button></div>
+    <div class="row"><button data-cmd="g">GPS / arm status</button><button data-cmd="ground">Ground zero</button>
+      <button id="gset">Set ground zero</button></div>
+    <div class="note">Ground zero: the pad's height, every AGL is measured from it. Set it with DRAGON still on the pad (<code>ground set</code>); the board also sets it by itself after ~3 min of good fixes.</div>
   </section>
 
   <section>
     <h2>Fall setup</h2>
     <div class="row">fins
-      <button class="fm" data-cmd="f centered">centered</button>
+      <button class="fm" data-cmd="f centered">static</button>
       <button class="fm" data-cmd="f stabilize">stabilize</button>
       <button class="fm" data-cmd="f guide">guide</button>
     </div>
@@ -152,7 +156,10 @@ a.btn:hover { border-color: var(--accent); }
     </div>
     <div class="row">flight ceiling <b id="ceil">-</b>
       <input id="ceilin" placeholder="500" style="width:6em"> m AGL <button id="ceilset">Set</button></div>
-    <div class="note">The cut altitude, 200 to 1609 m. Fins, offset and ceiling reset to centered / off / 500 m at every power-on.</div>
+    <div class="row">chute opens at <b id="chute">-</b>
+      <input id="chutein" placeholder="100" style="width:6em"> m AGL <button id="chuteset">Set</button></div>
+    <div class="note">Ceiling: where the tether is cut, 200 to 1609 m. Chute: 60 to 300 m, at least 100 m below the ceiling.
+      Fins, offset, ceiling and chute reset to static / off / 500 / 100 m at every power-on.</div>
   </section>
 
   <section>
@@ -212,6 +219,10 @@ a.btn:hover { border-color: var(--accent); }
     </div>
     <div class="row"><button data-cmd="m">Check</button><button id="msave">Save</button></div>
     <div class="note">Figure 8 for mag, then hold still in about 6 orientations for accel. Save needs all four at 3.</div>
+    <div class="kv" style="margin-top:12px"><span>mount tilt trim</span><span id="zero">-</span></div>
+    <div class="row"><button data-cmd="zero">Show</button><button id="zset">Zero (nose down now)</button>
+      <button class="danger" id="zclear">Clear</button></div>
+    <div class="note">After calibrating: stand DRAGON nose down on a checked-vertical reference, hold still, press Zero. That pose reads tilt 0 from then on (max 15°, saved).</div>
   </section>
 
   <section class="wide">
@@ -264,6 +275,8 @@ function confirmBtn(btn, label, cmdFn) {
 document.querySelectorAll("button[data-cmd]").forEach(b => b.addEventListener("click", () => send(b.dataset.cmd)));
 $("gobtn").addEventListener("click", () => send("go"));
 $("msave").addEventListener("click", () => send("m save"));
+$("gset").addEventListener("click", () => send("ground set"));
+$("chuteset").addEventListener("click", () => { const v = $("chutein").value.trim(); if (v) send("chute " + v); });
 // target: once set, Mark here / Clear / the inputs lock and Set becomes Unset
 let tgtMarked = false;
 function applyTarget() {
@@ -288,6 +301,8 @@ $("tset").addEventListener("click", () => {
 });
 $("ceilset").addEventListener("click", () => { const v = $("ceilin").value.trim(); if (v) send("ceiling " + v); });
 confirmBtn($("tclear"), "Clear", () => "t clear");
+confirmBtn($("zset"), "Zero (nose down now)", () => "zero set");
+confirmBtn($("zclear"), "Clear", () => "zero clear");
 // corridor: the board decides; this mirrors its numbers to draw the map and say inside / outside
 const cor = {launch: null, rl: 300, rt: 500, state: null, tgt: null};
 function cmsg(t, cls) { $("cmsg").textContent = t; $("cmsg").className = cls || ""; }
@@ -386,7 +401,7 @@ function updateCorridor() {
   else if (inside(here, ne(cor.tgt[0], cor.tgt[1], cor.launch[0], cor.launch[1]), cor.rl, cor.rt)) {
     big = "On: you are inside"; sub = "Ready. A drift outside the shaded area after arming cuts the tether early."; cls = "on";
   } else {
-    big = "On: you are OUTSIDE"; sub = "Launching from here would cut the tether at arming (20 m up). Fix the launch point or the sizes."; cls = "out";
+    big = "On: you are OUTSIDE"; sub = "Launching from here would cut the tether as soon as it is 50 m above the chute height. Fix the launch point or the sizes."; cls = "out";
   }
   box.className = "cstate " + cls; $("cbig").textContent = big; $("csub").textContent = sub;
   $("c1").className = cor.tgt ? "done" : ""; $("c1").textContent = cor.tgt ? "✓" : "1";
@@ -485,6 +500,8 @@ function onReply(t) {
   }
   if (t.startsWith("ERR c ") || t === "ERR no gps fix") cmsg("The board refused: " + t.slice(4), "err");
   if ((m = t.match(/^ceiling (\d+) m AGL/))) $("ceil").textContent = m[1] + " m";
+  if ((m = t.match(/^chute (\d+) m AGL/))) $("chute").textContent = m[1] + " m";
+  if ((m = t.match(/^imu zero (none|([\d.]+) deg)/))) $("zero").textContent = m[2] ? m[2] + "°" : "none";
   if (t.startsWith("logs erased")) refreshLogs();
   if ((m = t.match(/^cal sys (\d) gyro (\d) accel (\d) mag (\d).*saved offsets (loaded|not loaded)/))) {
     $("cal").textContent = `${m[1]} / ${m[2]} / ${m[3]} / ${m[4]}`;

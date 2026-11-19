@@ -25,7 +25,8 @@ DRAGON is a grid-fin-stabilized, unpowered descent vehicle ("the node"), hung fr
 | `test/hil/test_campaign/` | 2026-10-13 sensor campaign. Uses NMEA + TinyGPS++, unlike the flight sketch. `results/` is gitignored | `campaign` |
 | `docs/` | Node parameters, SIL and FRR requirements, figures, diagrams. `docs/agents/` is gitignored | — |
 | `bt_term.py` | Bluetooth terminal for the flight sketch | — |
-| `webui/` | Browser dashboard: `bridge.py` holds the Bluetooth link, serves `index.html` on localhost:8765 | — |
+| `webui/` | Browser UI: `bridge.py` holds the Bluetooth link, serves `simple.html` (launch-day wizard, `/`) and `advanced.html` (`/advanced`) on localhost:8765. `fetch_tiles.py` downloads offline satellite tiles into `webui/tiles/` | — |
+| `profiles/` | Launch profiles: plain board commands, one per line (`bt_term.py --file`, or Simple mode) | — |
 | `pio/*.cpp` | Wrappers that `#include` the sketches | — |
 | `.vscode/The_Code.py` | HrishikeshaRout-dev's sim. Standalone; its vehicle numbers don't match DRAGON (notes B28) | — |
 

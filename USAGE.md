@@ -66,21 +66,34 @@ The board shows up as `DRAGON` from power-on until it arms. Range is about 10–
 - Linux (tested 2026-10-29, no pairing or sudo needed):
   1. Bluetooth on: `rfkill unblock bluetooth` and `bluetoothctl power on`.
   2. First time only: `bluetoothctl --timeout 15 scan on`, note the address next to `DRAGON`, then `bluetoothctl trust <MAC>`.
-  3. `python3 bt_term.py <MAC>` from the repo root. Status lines are hidden; add `--csv` to see them. Ctrl+C quits.
+  3. `/usr/bin/python3 bt_term.py <MAC>` from the repo root. Status lines are hidden; add `--csv` to see them. Ctrl+C quits. `--file profiles/<name>.txt` sends a launch profile first (below). Use the system Python: conda/miniforge Python has no Bluetooth sockets.
 - Windows: pair; it appears as a COM port.
 
 Same commands and output as USB. After a disconnect, wait a few seconds before reconnecting ("device busy" otherwise).
 
+### Launch profile
+
+A plain text file in `profiles/`, made the day before: one board command per line, `#` for comments. Copy `profiles/example.txt`. It holds the target, launch point, geofence radii, ceiling, chute height, fin mode and wind offset. On the day, usually only the launch point changes.
+
+- Terminal: `/usr/bin/python3 bt_term.py --file profiles/<name>.txt`. Sends each line, waits for the reply, stops at the first `ERR`.
+- Web UI, Simple mode: pick it on the first page. It fills in every page; you still press Set on each, and the review and launch check compare the board against it.
+
+Ceiling, chute, fins and wind offset live in RAM: **after any power cycle, send the profile again** (Simple mode notices the restart and offers it). Target and corridor are saved on the board.
+
+Satellite map for the review page, once per site, with internet: `python3 webui/fetch_tiles.py <lat> <lon>` (USGS imagery, public domain, ~3 MB in `webui/tiles/`). Without tiles the map is a to-scale diagram.
+
 ### Web dashboard (Linux)
 
-A browser page with live attitude and GPS, the GO / NO-GO banner, fin mode, parachute wind offset, flight ceiling, target and IMU calibration buttons, a log list with view and download, and a console.
+Two modes. **Simple** (http://localhost:8765/) walks a new crew through launch day one page at a time: GPS and IMU calibration, ground zero, flight ceiling, launch site / target / geofence, steering, parachute, review with a map, then the launch check (GO / NO-GO with a Fix button per problem). Every button shows the board command it sends. **Advanced** (/advanced) is everything on one page.
+
+Advanced: a browser page with live attitude and GPS, the GO / NO-GO banner, fin mode, parachute wind offset, flight ceiling, target and IMU calibration buttons, a log list with view and download, and a console.
 
 Logs: **Refresh list**, then **View** (summary and notes), **Data .csv** (column names + rows, straight into MATLAB `readtable`) or **Notes**. About 11 KB/s, so a full flight log takes a minute or two. The bridge checks every download against the file size on the board and fetches again if Bluetooth dropped anything. Downloads hold the location: keep them out of git.
 
 Target: once one is set, **Mark here** and **Clear** grey out and **Set** becomes **Unset**; Unset clears it.
 
 1. Bluetooth on and `DRAGON` trusted (steps 1–2 above).
-2. `python3 webui/bridge.py` from the repo root, then open http://localhost:8765.
+2. `/usr/bin/python3 webui/bridge.py` from the repo root, then open http://localhost:8765.
 3. Ctrl+C stops it. The bridge holds the board's one Bluetooth connection, so `bt_term.py` can't connect while it runs. It reconnects by itself if the link drops.
 
 The page only answers on the laptop itself. Erase and clear buttons need a second click.
@@ -92,6 +105,10 @@ Do this with the node fully assembled, away from steel. Redo it if anything near
 1. `m` shows `cal sys gyro accel mag`, each 0–3.
 2. Move the node in a slow figure 8 until mag reads 3. Then hold it still in about 6 different orientations, a few seconds each, until accel reads 3.
 3. `m save` when all four read 3. It's loaded at every boot from then on. `m clear` forgets it.
+
+### IMU zero (board tilted in its mount)
+
+Calibrate first (above). Then stand the node nose down on something you've checked is vertical with a level, hold it still, and send `zero set`. From then on that pose reads tilt 0. It only trims tilt, up to 15°; rotation about the nose is not changed. Saved, loaded at every boot. Redo it if the board moves in its mount. `zero` shows it, `zero clear` removes it.
 
 There is no arm command. Everything after power-on is automatic:
 
@@ -127,8 +144,11 @@ Type the command and press Enter. They work only in boot, standby and landed.
 | `f centered` / `f stabilize` / `f guide` | Set the fin mode for the fall. Back to `centered` at every power-on |
 | `m` | IMU calibration status |
 | `m save` / `m clear` | Save IMU calibration (all four must read 3) / forget it |
+| `zero` / `zero set` / `zero clear` | IMU mount tilt trim: show / node held still nose down on a vertical reference reads tilt 0 from now on (max 15°, saved) / remove |
 | `drift on` / `drift off` | Parachute wind offset for `guide`: aim upwind by the drift expected under the parachute. Off at every power-on |
-| `ceiling` / `ceiling 300` | Show / set the cut altitude, 200–1609 m AGL. Back to 500 m at every power-on; kept across a reset |
+| `ceiling` / `ceiling 300` | Show / set the cut altitude, 200–1609 m AGL, at least 100 m above the chute. Back to 500 m at every power-on; kept across a reset |
+| `chute` / `chute 120` | Show / set the chute deploy height, 60–300 m AGL, at least 100 m below the ceiling. Back to 100 m at every power-on; kept across a reset |
+| `ground` / `ground set` | Show the ground reference and the live GPS average / make the live average the ground reference now (standby, good fix, held still ~5 s). The board also sets it by itself after ~3 min of good fixes |
 | `go` | Launch check: `GO`, or `NO-GO:` and the reasons. Also prints the target's distance and bearing from here; with `guide`, a target over 2 km away is NO-GO |
 | `l` | List log files and flash use |
 | `d` | Print the newest log |
