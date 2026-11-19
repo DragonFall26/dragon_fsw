@@ -18,16 +18,9 @@ If the serial port says "permission denied":
 sudo usermod -aG dialout $USER   # then log out and back in
 ```
 
-## Load a sketch
+## Load the flight code
 
-The board holds one sketch at a time. Flashing one replaces the other.
-
-| Sketch | What it does | Flash with |
-|---|---|---|
-| flight | Full flight code | `pio run -e flight -t upload` |
-| bench | Fins follow the IMU | `pio run -e bench -t upload` |
-| demo | Fins steer toward a GPS coordinate | `pio run -e demo -t upload` |
-| campaign | IMU + GPS sensor test, no servos | see [Sensor campaign](#sensor-campaign) |
+This branch has only the flight sketch: `pio run -e flight -t upload`. Keep the battery connected while USB is plugged in: USB power alone can brown the board out.
 
 Run these from the repo root. Add `-t monitor` to open the serial monitor after flashing. With more than one board plugged in, add `--upload-port /dev/ttyUSB0`.
 
@@ -176,72 +169,3 @@ Each power-on starts a new file: `/log000.csv`, `/log001.csv`, ... After a fligh
 Lines starting with `#` record the landing target and every ground change (`# fin_mode`, `# target`, `# go`, `# mag_cal`, `# parachute_wind_offset`) when it happened. Keep logs out of git: they hold the location.
 
 Column meanings are in `README.md`, section "Log".
-
-## Bench sketch (servo follow)
-
-Flash with `pio run -e bench -t upload`, then open the monitor. It starts in follow mode: tip the IMU and the fins move.
-
-Commands are one key, no Enter.
-
-| Key | What it does |
-|---|---|
-| `f` | Follow mode |
-| `c` | Center all fins, stop following |
-| `s` | Sweep each servo +30 / -30 / 0, one at a time |
-| `r` | Take the current attitude as zero |
-| `+` / `-` | Gain up / down by 0.25 |
-| `1` `2` `3` `4` | Jog that servo +5° |
-| `!` `@` `#` `$` | Jog that servo -5° (Shift + 1-4) |
-| `z` | Center, go limp, deep sleep. Press EN to wake |
-| `?` | Help |
-
-Jogging or sweeping stops follow mode. Press `f` to resume. If the IMU fails at boot, the servo commands still work.
-
-## Demo sketch (steer to a coordinate)
-
-For demonstrations only. The fins turn toward a GPS coordinate you set. It compares the GPS bearing to the target with the IMU compass heading, and the yaw fins (2 and 4) deflect in proportion to the difference. Fins 1 and 3 stay centered.
-
-1. Flash with `pio run -e demo -t upload`, then open the monitor. Go outside for a GPS fix.
-2. Move the board in a figure 8 until the last column (`calmag`) reads 3. Until then the heading is wrong.
-3. Set a target: `t here` at the spot, then walk away, or `t 30.28 -97.73`.
-4. Turn the vehicle. The fins steer toward the target. Within 3 m they center.
-
-Commands: type the command and press Enter.
-
-| Command | What it does |
-|---|---|
-| `t` | Show target, distance and bearing |
-| `t here` | Target = current GPS fix |
-| `t <lat> <lon>` | Target = these coordinates, decimal degrees |
-| `g` | Steer toward the target (default) |
-| `c` | Center fins, stop steering |
-| `k <gain>` | Degrees of fin per degree of heading error (default 1) |
-| `q` | Pause / resume the status lines, so you can see what you type |
-| anything else | Help |
-
-The target is not saved. A reboot clears it. With no target, no fix, or a failed IMU, the fins stay centered.
-
-Status line, 2 times a second:
-`ms, sats, lat, lon, heading, bearing, dist_m, err, yaw_cmd, calsys, calmag`
-
-`err` is bearing minus heading: + means the target is to the right.
-
-Settings at the top of `demo_target/demo_target.ino`:
-- `YAW_SIGN`: flip to `-1.0f` if the fins steer away from the target.
-- `HEADING_OFFSET`: the angle from the IMU's heading to the vehicle nose. Set this if the IMU is mounted turned.
-- `TARGET_LAT` / `TARGET_LON`: a default target, so you don't have to type one.
-
-## Sensor campaign
-
-Builds every sketch, flashes the campaign sketch, records about 2.5 minutes of IMU and GPS data, then scores it:
-
-```bash
-cd test/hil/test_campaign
-pip install -r requirements.txt     # once
-python run_campaign.py --port /dev/ttyUSB0
-python report.py results/<id>       # writes report.pdf
-```
-
-The `raw.log` in each results folder holds the test location. Keep it out of git.
-
-Reflash the flight sketch afterwards.
